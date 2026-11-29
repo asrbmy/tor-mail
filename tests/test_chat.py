@@ -440,3 +440,14 @@ def test_second_admin_and_stepping_down(trio):
                     json={"usernames": ["alice"], "members_version": g["members_version"], "meta_ciphertext": CT.format("m")}).status_code == 422   # already a member
     assert a.c.put(f"/api/chats/{g['id']}/ttl", headers=a.h, json={"ttl_seconds": 30}).status_code == 403   # alice is a plain member now
     assert role(b, "carol", "bogus").status_code == 422
+
+
+def test_attachment_storage_quota_per_account(app, trio):
+    a, b, _ = trio
+    chat = direct(a, b)
+    app.state.settings.chat_user_blob_quota_bytes = 3 * len(BLOB) + 1024 - 1024      # room for exactly three attachments
+    for _ in range(3):
+        assert a.post(f"/{chat['id']}/blobs", content=BLOB).status_code == 201
+    over = a.post(f"/{chat['id']}/blobs", content=BLOB)
+    assert over.status_code == 422 and "Storage limit" in over.text
+    assert b.post(f"/{chat['id']}/blobs", content=BLOB).status_code == 201              # the quota is per account

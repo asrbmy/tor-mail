@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     chat_send_per_minute: int = Field(default=60, ge=1)
     chat_blobs_per_day: int = Field(default=100, ge=1)
     chat_new_per_hour: int = Field(default=30, ge=1)
+    chat_user_blob_quota_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)   # stored attachments per account
+    mail_user_sent_quota_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)  # stored sent mail per account
+
+    # Lets users store a passphrase-encrypted copy of their private key on the server. Off by default: anyone with the
+    # database could then guess passphrases offline. Turn on only if you accept that for your users.
+    allow_server_key_backup: bool = False
 
     # Shown on the privacy page. Plain text; set it to how users can reach the operator.
     operator_contact: str = Field(default="", max_length=300)

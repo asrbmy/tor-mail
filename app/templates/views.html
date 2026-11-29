@@ -261,7 +261,7 @@
       </form>
     </section>
 
-    <section id="s-sync" aria-labelledby="h-sync" hidden>
+    <section id="s-sync" aria-labelledby="h-sync" data-allowed="{{ '1' if policy.key_backup else '0' }}" hidden>
       <h2 id="h-sync">Optional: store the encrypted backup on the server</h2>
       <p id="sync-state"></p>
       <p class="notice warn">Off by default. If you turn it on, the server stores your passphrase-encrypted private key. It cannot decrypt it,

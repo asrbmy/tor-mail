@@ -38,7 +38,7 @@ def _shell(request: Request) -> HTMLResponse:
         "policy": {
             "contact": s.operator_contact.strip(), "trash_days": s.trash_purge_days,
             "idle_minutes": s.session_idle_minutes, "absolute_hours": s.session_absolute_hours,
-            "max_kb": s.max_message_bytes // 1024,
+            "max_kb": s.max_message_bytes // 1024, "key_backup": s.allow_server_key_backup,
         },
     })
 

@@ -260,3 +260,15 @@ def test_limit_is_capped(trio, app, settings):
         send(trio["alice"], "bobby", f"m{n}")
     assert len(inbox(trio["bobby"], limit=50)["items"]) == 2
     assert trio["bobby"][0].get("/api/mailbox/inbox", params={"limit": 0}).status_code == 422
+
+
+def test_sent_mail_storage_quota_per_account(app, trio):
+    one = len(armor("q").encode())
+    app.state.settings.mail_user_sent_quota_bytes = 3 * one + 1024 - 1024
+    for _ in range(2):
+        send(trio["alice"], "bobby", "q")
+    r = send(trio["alice"], ["bobby", "mallory"], "q", code=422)                          # 2 copies would exceed the quota
+    assert "Storage limit" in r.text
+    send(trio["alice"], "bobby", "q")                                                       # exactly at the limit is fine
+    send(trio["alice"], "bobby", "q", code=422)
+    send(trio["bobby"], "alice", "q")                                                       # another account is unaffected

@@ -95,3 +95,32 @@ Chat reuses the mail trust model: the browser encrypts and signs, the server sto
 | T27 | Read receipts and sending reveal activity | Receipts are optional and local; sending a message always marks you as having read up to that point | Unavoidable for a working chat |
 | T28 | Group names, replies, edits and reactions forged by members | Edits and reactions only count when signed by the original sender; group titles are signed by a member | A malicious member can still send misleading but validly signed content |
 | T29 | Supply chain through the update path: whoever can publish an update can read all future chats and mail (the update changes the JavaScript users run) | The updater only installs tags signed by a key in a dedicated keyring, only as fast-forwards, over a clean checkout, after an encrypted backup, with a health check and rollback. The Docker socket never enters a container. Fetches go into private refs | Whoever holds the release signing key can still publish. Rolling back does not undo migrations. The SSH signing variant is untested here |
+
+| T30 | A hostile server replays an old edit or reaction ciphertext to undo a later edit | Every event has a unique id inside the signed payload; the client ignores any second copy of an id (found in the 2026-11 audit, fixed, browser test proves it) | The server can still drop or delay messages; a replay of an event whose original has already expired cannot be recognised |
+| T31 | One account fills the disk with attachments or sent mail | Per-account storage quotas (50 MiB of attachments, 100 MiB of sent mail by default), per-file and per-request size limits, daily rate limits | Many accounts (each costs a proof of work and counts against the global registration budget) can still add up; monitor disk space |
+| T32 | A user's passphrase-protected private key stored on the server is guessed offline by someone with the database | The feature is off unless the operator enables `TORMAIL_ALLOW_SERVER_KEY_BACKUP`, then opt-in per user with a warning; keys use Argon2 S2K where the browser supports it | If enabled, weak passphrases can be cracked offline |
+
+## 9. A compromised or malicious server (what browser-side encryption does and does not stop)
+
+Tor-Mail's encryption runs in JavaScript **that the server delivers**. If an attacker controls the server, or the
+operator turns hostile, they control that JavaScript. This is the central limit of any web-delivered end-to-end
+encryption, and we do not claim otherwise.
+
+| Attack by a compromised server | Prevented? | Notes |
+|---|---|---|
+| Read stored messages and attachments | **Prevented** | The database holds ciphertext only. Keys never leave the browser (unless the opt-in server key backup is enabled). |
+| Serve modified JavaScript that steals passphrases, keys or plaintext | **Not prevented** | Users who unlock their key in a tampered page lose everything. Partial help: `/.well-known/assets.json` publishes file hashes so a careful person can compare what is served with the released source, but a normal user will not, and a hostile server can serve different hashes to different people. |
+| Capture plaintext before encryption or after decryption | **Not prevented** | Same cause as above. |
+| Replace a user's public key with the attacker's | **Detected** | The browser pins each contact's key and shows a key-change warning. Users who have compared fingerprints out of band are protected; users who ignore the warning are not. A first contact is trusted on first use. |
+| Add a rogue account to a group | **Detected, not prevented** | Members see a notice when the member list changes. The server controls the list, so it can add a real account; messages are then encrypted to it. |
+| Drop, delay or reorder messages | **Not prevented** | Per-chat sequence numbers show gaps only in some cases. Duplicates and replays of edits and reactions are ignored (T30). |
+| Forge a message from a user | **Prevented** | Messages are signed by the sender's key; the client shows invalid or unverified signatures and a sender mismatch. |
+| Change encryption settings or downgrade | **Prevented for messages** | The client picks algorithms and always encrypts and signs; it never accepts plaintext chat or mail. A tampered client could, see above. |
+| Read who talks to whom, when, and how much | **Not prevented** | Metadata is visible to the operator (see the privacy page). |
+| Replace a signed update | **Prevented** | The updater installs only fast-forward tags signed by a key held on the server's keyring. If the signing key is stolen, this fails completely. |
+| Keep an old key's data after the user rotates it | **Not prevented** | Old ciphertext stays until deleted; there is no forward secrecy. |
+
+What would improve this, and has **not** been built: reproducible builds with independent verification of the
+delivered JavaScript, a browser extension or native client that pins the code, key transparency logs, and mandatory
+out-of-band fingerprint verification for groups.
+

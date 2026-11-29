@@ -72,6 +72,8 @@ def set_active_key(db: Session, settings: Settings, user: User, public_key: str,
     """Make this the user's single active key. Older keys stay as inactive rows (history of fingerprints)."""
     now = now or utcnow()
     pub, fpr, priv = validate(public_key, fingerprint, encrypted_private_key)
+    if priv is not None and not settings.allow_server_key_backup:
+        raise InvalidKey("Storing a key backup on the server is disabled on this service")
     if not ratelimit.hit(db, f"keyset:{user.id}", 10, 86400, now):
         db.commit()
         raise KeyLimited

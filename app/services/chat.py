@@ -6,7 +6,6 @@ message is never encrypted to a stale member list), disappearing-message expiry,
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, delete, func, or_, select, update
@@ -494,6 +493,9 @@ def upload_blob(db: Session, settings: Settings, user: User, chat_id: uuid.UUID,
         ChatBlob.uploader_id == user.id, ChatBlob.message_id.is_(None), ChatBlob.created_at > now - UNATTACHED_BLOB_TTL))
     if pending >= MAX_UNATTACHED_BLOBS:
         raise Limited(300)
+    stored = db.scalar(select(func.coalesce(func.sum(ChatBlob.size_bytes), 0)).where(ChatBlob.uploader_id == user.id))
+    if stored + len(data) > settings.chat_user_blob_quota_bytes:
+        raise Invalid("Storage limit for attachments reached. Delete old messages with attachments, or wait for them to expire.")
     _limit(db, f"chatblob:d:{user.id}", settings.chat_blobs_per_day, 86400, now)
     blob = ChatBlob(chat_id=chat.id, uploader_id=user.id, data=data, size_bytes=len(data), created_at=now)
     db.add(blob)

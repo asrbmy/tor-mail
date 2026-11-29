@@ -1,0 +1,51 @@
+# Runs the tests and the security scanners on every push and pull request. Read-only token, no secrets, no deployment.
+# BEFORE USE: replace each `uses:` tag with the full commit SHA of that release (tags can be moved, SHAs cannot).
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: ci-only, POSTGRES_DB: tormail_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TORMAIL_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only@localhost:5432/tormail_test
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install --require-hashes --no-deps -r requirements.lock && pip install -r requirements-dev.txt
+      - name: Unit and API tests (PostgreSQL)
+        run: python -m pytest -q --ignore=tests/e2e
+      - name: Browser tests
+        run: |
+          python -m playwright install --with-deps chromium
+          (cd tests/e2e/axe && npm ci --ignore-scripts)
+          python -m pytest -q tests/e2e
+
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install bandit pip-audit ruff
+      - name: Bandit (static security analysis)
+        run: bandit -q -r app scripts
+      - name: Ruff (errors and security rules)
+        run: ruff check app scripts --select F,E9,S,BLE
+      - name: Known vulnerabilities in pinned dependencies
+        run: pip-audit -r requirements.lock --no-deps --disable-pip
+      - name: Vendored OpenPGP.js matches its recorded hash
+        run: cd app/static/vendor && sha256sum -c SHA256SUMS

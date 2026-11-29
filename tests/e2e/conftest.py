@@ -37,7 +37,7 @@ def server(tmp_path):
         **os.environ, "TORMAIL_ENV": "development", "TORMAIL_DATABASE_URL": f"sqlite:///{db}",
         "TORMAIL_COOKIE_SECURE": "false", "TORMAIL_SECRET_KEY": "e2e-" + "k" * 40, "TORMAIL_POW_DIFFICULTY_BITS": "12",
         "TORMAIL_ARGON2_TIME_COST": "1", "TORMAIL_ARGON2_MEMORY_KIB": "64", "TORMAIL_ARGON2_PARALLELISM": "1",
-        "TORMAIL_SEND_PER_HOUR": "1000", "TORMAIL_SEND_PER_DAY": "1000",
+        "TORMAIL_SEND_PER_HOUR": "1000", "TORMAIL_SEND_PER_DAY": "1000", "TORMAIL_ALLOW_SERVER_KEY_BACKUP": "true",
     }
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT, env=env, check=True, capture_output=True)
     proc = subprocess.Popen(

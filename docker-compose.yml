@@ -50,6 +50,8 @@ services:
       TORMAIL_SECRET_KEY: ${TORMAIL_SECRET_KEY:?set TORMAIL_SECRET_KEY in .env (32+ random characters)}
       TORMAIL_DATABASE_URL: postgresql+psycopg://tormail:${POSTGRES_PASSWORD}@db:5432/tormail
       TORMAIL_COOKIE_SECURE: "true"
+      TORMAIL_OPERATOR_CONTACT: ${TORMAIL_OPERATOR_CONTACT:-}                         # shown on the privacy page
+      TORMAIL_ALLOW_SERVER_KEY_BACKUP: ${TORMAIL_ALLOW_SERVER_KEY_BACKUP:-false}      # keep false unless you accept the risk
     volumes:
       - appsock:/run/tormail        # the app's Unix socket; the directory is owned by uid 10001, gid 10002, mode 0750
     tmpfs:

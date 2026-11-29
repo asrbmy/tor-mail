@@ -578,10 +578,11 @@
       show('s-export', !!server);
       q('dl-backup').hidden = !haveLocal;
       show('s-import', !!server);
-      show('s-sync', !!server);
+      var syncAllowed = q('s-sync').dataset.allowed === '1';
+      show('s-sync', !!server && (syncAllowed || server.has_server_backup));       // an existing copy can always be removed
       if (server) {
         q('sync-state').textContent = server.has_server_backup ? 'An encrypted backup is stored on the server.' : 'No backup is stored on the server.';
-        show('f-sync-on', !server.has_server_backup && !!haveLocal);
+        show('f-sync-on', syncAllowed && !server.has_server_backup && !!haveLocal);
         show('sync-off', server.has_server_backup);
         show('sync-restore', server.has_server_backup && !haveLocal);
       }

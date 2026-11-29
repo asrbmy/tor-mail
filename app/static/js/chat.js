@@ -176,13 +176,17 @@
     var s = stores[id], chat = chats[id];
     if (!s || !chat) { return []; }
     var seqs = Object.keys(s.events).map(Number).sort(function (a, b) { return a - b; });
-    var out = [], byId = {}, myName = me();
+    var out = [], byId = {}, seenEvents = {}, myName = me();
     seqs.forEach(function (seq) {
       var ev = s.events[seq];
       if (ev.expiresAt && ev.expiresAt <= now) { return; }
       var p = ev.payload;
       if (!p) { out.push({ key: 's' + seq, seq: seq, problem: ev.problem, from: ev.sender, mine: ev.sender === myName, ts: ev.createdAt }); return; }
       var trusted = ev.signature === 'valid' && !ev.mismatch;
+      // Every event (message, edit, reaction) carries a unique id inside the signed payload. A second copy can only come
+      // from a replay by the server, and must not undo a later edit or reaction.
+      if (seenEvents[p.id]) { return; }
+      seenEvents[p.id] = true;
       if (p.t === 'msg') {
         if (byId[p.id]) { return; }                          // a replayed copy of an earlier message
         var b = { key: 'm' + seq, seq: seq, id: p.id, from: ev.sender || p.from, mine: (ev.sender || p.from) === myName, text: p.text, ts: p.ts,

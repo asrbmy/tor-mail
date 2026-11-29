@@ -205,3 +205,12 @@ def test_no_third_party_origins_in_our_templates_and_scripts():
         for url in re.findall(r"https?://[^\s\"')]+", p.read_text()):
             # same-origin documentation links are not allowed to point anywhere external either
             assert False, f"{p.relative_to(ROOT)} references external URL {url}"
+
+
+def test_settings_documented_for_operators_reach_the_app_container():
+    """docker-compose only passes the variables listed under `environment:`. A documented setting that is missing here
+    silently does nothing (the privacy page would show no operator contact)."""
+    env = SERVICES["app"]["environment"]
+    for name in ("TORMAIL_OPERATOR_CONTACT", "TORMAIL_ALLOW_SERVER_KEY_BACKUP"):
+        assert name in env, f"{name} is documented but never reaches the app container"
+    assert str(env["TORMAIL_ALLOW_SERVER_KEY_BACKUP"]).endswith(":-false}"), "server key backup must default to off"

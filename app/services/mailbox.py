@@ -93,6 +93,9 @@ def send(db: Session, settings: Settings, sender: User, recipients: list[str], c
     if not names or len(names) > settings.max_recipients:
         raise InvalidMessage(f"Between 1 and {settings.max_recipients} recipients required")
 
+    stored = db.scalar(select(func.coalesce(func.sum(Message.size_bytes), 0)).where(Message.sender_id == sender.id))
+    if stored + len(raw) * len(names) > settings.mail_user_sent_quota_bytes:
+        raise InvalidMessage("Storage limit for sent mail reached. Delete old sent messages first.")
     # Probing for usernames costs send budget exactly like a real send.
     uid = str(sender.id)
     if not ratelimit.hit(db, f"send:h:{uid}", settings.send_per_hour, 3600, now):

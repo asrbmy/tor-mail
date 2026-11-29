@@ -1,5 +1,7 @@
 # Final security review (Phase 10)
 
+> A later, broader audit is in [`SECURITY_AUDIT.md`](../SECURITY_AUDIT.md) (2026-11-29). It supersedes the counts below.
+
 Scope: this repository at the commit that contains this file, reviewed against `THREAT_MODEL.md`.
 Reviewer: the author (self-review, not independent). **No external audit has been done; get one before relying on this for people at risk.**
 

@@ -136,3 +136,12 @@ def test_vendored_openpgp_matches_pinned_hash():
         digest, name = line.split()
         assert hashlib.sha256((vendor / name).read_bytes()).hexdigest() == digest, f"{name} was modified"
     assert b"OpenPGP.js v6.3.2" in (vendor / "openpgp.min.js").read_bytes()[:200]
+
+
+def test_server_key_backup_is_refused_unless_the_operator_enables_it(two, app):
+    (a, ah), _ = two
+    app.state.settings.allow_server_key_backup = False
+    r = upload_key(a, ah, "a1", backup=PRIV)
+    assert r.status_code == 422 and "disabled" in r.text
+    assert a.get("/api/keys/me").status_code == 404                       # nothing was stored
+    assert upload_key(a, ah, "a1").status_code == 200                      # a key without backup is still accepted

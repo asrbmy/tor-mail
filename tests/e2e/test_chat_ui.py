@@ -297,3 +297,38 @@ def test_rename_group_second_admin_and_per_message_timer(make, tmp_path):
     wait(a.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === 'this one stays')", timeout=30000)
     marks = a.page.eval_on_selector_all(".bubble.mine", "els => els.map(e => [e.querySelector('.bubble-text').textContent, !e.querySelector('[data-role=expires]').hidden])")
     assert ["this one disappears", True] in marks and ["this one stays", True] not in marks
+
+
+def test_server_replaying_an_old_edit_does_not_revert_the_text(make, server, tmp_path):
+    """A hostile server re-inserts the ciphertext of an earlier edit at a later position. Every event carries a unique id
+    inside the signed payload, so the replay must be ignored."""
+    import sqlite3
+    import uuid
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    start_direct(a, "bobby")
+    write(a, "first")
+    wait(a.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === 'first')", timeout=30000)
+    for text in ("second", "third"):
+        a.page.click(".bubble.mine [data-act=edit]")
+        a.page.fill("#chat-text", text)
+        a.page.press("#chat-text", "Enter")
+        wait(a.page, f"[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === '{text}')", timeout=30000)
+    chat_id = a.page.url.rsplit("/", 1)[1]
+    con = sqlite3.connect(server["db"])
+    cols = [r[1] for r in con.execute("pragma table_info(chat_messages)")]
+    rows = con.execute("select * from chat_messages order by seq").fetchall()
+    assert len(rows) == 3
+    replay = dict(zip(cols, rows[1]))                                   # the "second" edit, copied to the end
+    replay["seq"], replay["id"] = 4, uuid.uuid4().hex if len(str(rows[1][cols.index("id")])) == 32 else str(uuid.uuid4())
+    con.execute(f"insert into chat_messages ({','.join(cols)}) values ({','.join('?' * len(cols))})", [replay[c] for c in cols])
+    con.execute("update chats set last_seq = 4 where 1=1")
+    con.commit()
+    con.close()
+    open_chat_with(b, "alice")
+    try:
+        wait(b.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === 'third')", timeout=30000)
+    except AssertionError:
+        raise AssertionError(f"bobby sees {bubble_texts(b)}; page text: {b.page.inner_text('main')[:300]}")
+    import time
+    time.sleep(1.5)
+    assert "third" in bubble_texts(b) and "second" not in bubble_texts(b)
