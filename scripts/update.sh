@@ -157,6 +157,7 @@ write_release_status() {   # for the operator page; contains a version name and 
   mkdir -p "$STATUS_DIR"
   printf '{"ok": %s, "installed": "%s", "previous": "%s", "at": "%s", "signature_verified": true}\n' "$1" "$TARGET_NAME" "$CURRENT_NAME" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATUS_DIR/release.json.new" \
     && mv "$STATUS_DIR/release.json.new" "$STATUS_DIR/release.json"
+  tr -d '\n' < "$STATUS_DIR/release.json" >> "$STATUS_DIR/release-history.jsonl"; echo >> "$STATUS_DIR/release-history.jsonl"
 }
 
 log update_start "from=$CURRENT_NAME to=$TARGET_NAME"

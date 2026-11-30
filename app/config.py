@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     argon2_time_cost: int = Field(default=3, ge=1)
     argon2_memory_kib: int = Field(default=65536, ge=8)
     argon2_parallelism: int = Field(default=2, ge=1)
+    auth_max_concurrent: int = Field(default=4, ge=1, le=64)               # password hashes running at once (each uses argon2_memory_kib)
+    auth_queue_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60)   # how long a login waits for a slot before 503
 
     # Abuse limits (no IP addresses are used or stored)
     pow_difficulty_bits: int = Field(default=20, ge=0, le=32)
@@ -74,6 +76,7 @@ class Settings(BaseSettings):
 
     # Directory (mounted read-only) where the host-side backup and update scripts write small JSON status files.
     status_dir: str = "/var/lib/tormail-status"
+    socket_path: str = "/run/tormail/app.sock"      # only used by the operator health page to check that the socket exists
 
     # Shown on the privacy page. Plain text; set it to how users can reach the operator.
     operator_contact: str = Field(default="", max_length=300)

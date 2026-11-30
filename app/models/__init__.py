@@ -1,4 +1,4 @@
-from app.models.admin import AppSetting, SecurityEvent
+from app.models.admin import AppSetting, AuditHead, AuditLog, SecurityEvent
 from app.models.base import Base, utcnow
 from app.models.chat import Chat, ChatBlob, ChatMember, ChatMessage
 from app.models.mail import Folder, Message, MessageRecipient
@@ -6,6 +6,6 @@ from app.models.ratelimit import RateLimit
 from app.models.user import User, UserKey, UserSession
 
 __all__ = [
-    "Base", "utcnow", "AppSetting", "SecurityEvent", "User", "UserKey", "UserSession",
+    "Base", "utcnow", "AppSetting", "AuditHead", "AuditLog", "SecurityEvent", "User", "UserKey", "UserSession",
     "Chat", "ChatBlob", "ChatMember", "ChatMessage", "Folder", "Message", "MessageRecipient", "RateLimit",
 ]

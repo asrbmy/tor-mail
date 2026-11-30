@@ -79,3 +79,18 @@ def test_integrity_rules(db):
                 UserKey(user_id=a.id, public_key_armored="k", fingerprint="f2")])  # two active keys
     with pytest.raises(IntegrityError):
         db.commit()
+
+
+def test_migration_0006_gives_existing_operators_the_owner_role(tmp_path):
+    from sqlalchemy import text
+    url = f"sqlite:///{tmp_path}/b.db"
+    command.upgrade(alembic_cfg(url), "0005")
+    engine = make_engine(url)
+    with engine.begin() as conn:
+        for name, admin in (("op", 1), ("plain", 0)):
+            conn.execute(text("insert into users (id, username, password_hash, is_admin, created_at) values (:i, :n, 'x', :a, '2026-01-01')"),
+                         {"i": name * 8 + "-0000-0000-0000-000000000000", "n": name, "a": admin})
+    command.upgrade(alembic_cfg(url), "head")
+    with make_engine(url).connect() as conn:
+        rows = dict(conn.execute(text("select username, admin_role from users")).all())
+    assert rows == {"op": "owner", "plain": None}

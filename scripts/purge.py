@@ -20,6 +20,7 @@ def main() -> None:
         auth.purge_expired_sessions(db, settings)
         ratelimit.purge_stale(db)
         events = admin.purge_events(db)
+        admin.mark_purge(db)
         db.commit()
         print(f"event=purge_done trash_purged={purged} chat_messages={gone['messages']} chat_tombstones={gone['tombstones']} chat_blobs={gone['blobs']} security_events={events}")
     finally:

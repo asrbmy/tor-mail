@@ -14,12 +14,13 @@ Running it safely is in [`DEPLOYMENT_SECURITY.md`](DEPLOYMENT_SECURITY.md).
 - What to expect: an acknowledgement within 7 days, a fix or a clear plan within 90 days, and credit in the release
   notes if you want it. If a flaw is being actively abused we will ship a fix sooner and say so.
 
-## Operator role
-Operators are created only on the server (`python -m scripts.admin promote NAME`); the web interface cannot create one. The role
-shows service health, resource use, account status, security-event counts, registration switch, and backup/release status files.
-It can suspend an account (ends its sessions, blocks sign-in) but has **no** endpoint to read messages, files, keys or contact
-lists. The dashboard cannot run backups or updates. Operators who have shell access to the server can of course do more than the
-role allows; that is a server-trust question covered in `THREAT_MODEL.md` section 9.
+## Administrator roles
+Administrators are created only on the server (`python -m scripts.admin promote NAME ROLE`); the web interface cannot create or
+raise one. Four roles (owner, security, support, operator) get least-privilege permissions checked on the server for every request,
+and every denied attempt is written to a tamper-evident audit log. No role has an endpoint for messages, files, keys or contact
+lists, and a test walks every admin route to keep it that way. The dashboard cannot run backups, restores or updates. Anyone with
+shell access to the server can of course do more than a role allows; that is a server-trust question covered in `THREAT_MODEL.md`
+section 9. Details, the permission matrix, the retention rule and the audit design: `docs/ADMIN.md`.
 
 ## Backups
 Backups are encrypted with `age` before they reach disk; the decryption key must be kept off the server. See `docs/BACKUP_RESTORE.md`.

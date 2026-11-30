@@ -59,7 +59,7 @@ def test_admin_routes_need_the_role_and_csrf(app, client):
         if path.startswith("/api/admin"):
             assert _call(client, method, path).status_code == 404, f"{method.upper()} {path} is visible to an ordinary account"
     with app.state.session_factory() as db:
-        admin_svc.set_admin(db, "alice", True)
+        admin_svc.set_admin(db, "alice", "owner")
     for method, path in _operations(app):
         if path.startswith("/api/admin") and method != "get":
             assert _call(client, method, path).status_code == 403, f"{method.upper()} {path} works without a CSRF token"

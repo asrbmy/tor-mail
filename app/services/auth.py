@@ -15,6 +15,7 @@ from app.config import Settings
 from app.models import Folder, Message, MessageRecipient, User, UserSession, utcnow
 from app.models.mail import FOLDER_KINDS
 from app.services import admin as admin_svc
+from app.services import audit
 from app.services import chat as chat_service
 from app.security import policy, pow as powmod, ratelimit
 from app.security.passwords import PasswordService
@@ -125,6 +126,9 @@ def verify_user_password(
     ok = pw.verify(user.password_hash if user else None, password)
     if user is None or not ok:
         ratelimit.record_failure(db, key, now)
+        admin_svc.record(db, "login_failed", "", now)
+        if user is not None and user.is_admin:        # recorded only for administrator accounts, and only inside the operator audit log
+            audit.write(db, user.username, user.admin_role or "owner", "admin_login_failed", user.username, "failed", "", now)
         db.commit()
         log.info("event=login_failed")
         raise InvalidCredentials
@@ -144,7 +148,7 @@ def login(
         raise Suspended
     user.last_login_at = now
     if user.is_admin:
-        admin_svc.record(db, "admin_login", "", now)
+        audit.write(db, user.username, user.admin_role or "owner", "admin_login", user.username, "ok", "", now)
     token, session = create_session(db, settings, user, now)
     db.commit()
     log.info("event=login_ok")
@@ -226,12 +230,22 @@ def delete_account(
     sender reference. Messages left with no sender and no recipients are deleted.
     """
     verify_user_password(db, settings, secret, pw, user.username, password)
-    uid = user.id
+    purge_account(db, user.id)
+    admin_svc.record(db, "account_deleted", "")          # a count for the dashboard; no name
+    db.commit()
+    log.info("event=account_deleted")
+
+
+def purge_account(db: Session, uid) -> None:
+    """The data-retention rule for a deleted account (also used by the operator's delete). The caller commits.
+
+    Removed: account row, keys, sessions, folders, the account's mailbox rows, chat memberships (the remaining members get a
+    new membership version). Kept, as ciphertext only: messages this account SENT stay readable by their recipients, with the
+    sender reference cleared; chat messages and attachments it sent stay in the chats, sender cleared. Messages left with no
+    sender and no recipients are deleted. Nothing is decrypted or re-encrypted: the service cannot."""
     chat_service.on_account_deleted(db, uid)
     db.execute(delete(MessageRecipient).where(MessageRecipient.recipient_id == uid))
     db.execute(update(Message).where(Message.sender_id == uid).values(sender_id=None))
     orphans = ~select(MessageRecipient.message_id).where(MessageRecipient.message_id == Message.id).exists()
     db.execute(delete(Message).where(Message.sender_id.is_(None), orphans))
     db.execute(delete(User).where(User.id == uid))
-    db.commit()
-    log.info("event=account_deleted")

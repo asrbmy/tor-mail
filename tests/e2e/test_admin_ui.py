@@ -10,9 +10,9 @@ from tests.e2e.test_ui_flows import ui_register
 pytestmark = pytest.mark.e2e
 
 
-def promote(server, name):
+def promote(server, name, role="owner"):
     con = sqlite3.connect(server["db"])
-    con.execute("update users set is_admin = 1 where username = ?", (name,))
+    con.execute("update users set is_admin = 1, admin_role = ? where username = ?", (role, name))
     con.commit(); con.close()
 
 
@@ -33,23 +33,70 @@ def test_operator_page_manages_accounts_and_is_hidden_from_others(make, server, 
     a.page.click("#nav-admin a")
     wait(a.page, "document.querySelector('.admin .tile-value')")
     page_text = a.page.inner_text(".admin")
-    assert "OK (" in page_text and "Accounts" in page_text and "None recorded" in page_text
+    assert "Registered" in page_text and "Owner" in page_text and "OK (" in page_text
+    tabs = a.page.eval_on_selector_all("[role=tab]", "els => els.map(e => e.textContent)")
+    assert tabs == ["Dashboard", "Users", "Security", "Health", "Delivery", "Backups", "Releases", "Audit log", "Administrators"]
     if AXE.exists():
         a.page.evaluate(AXE.read_text())
         res = a.page.evaluate("async () => (await axe.run(document, {runOnly: ['wcag2a','wcag2aa','wcag21aa']})).violations.map(v => v.id + ': ' + v.nodes.map(n => n.target.join(' ')).join(' | '))")
         assert not res, res
 
+    a.page.click("#admintab-users")
+    wait(a.page, "document.querySelectorAll('.admin table.data tbody tr').length >= 2")
     a.page.fill("#admin-q", "bo"); a.page.press("#admin-q", "Enter")
-    wait(a.page, "document.querySelectorAll('.admin-user').length === 1")
-    a.page.click(".admin-user button")
-    wait(a.page, "document.querySelector('.admin-user').textContent.includes('suspended')")
+    wait(a.page, "document.querySelectorAll('.admin table.data tbody tr').length === 1")
+    a.page.click("text=Details")
+    wait(a.page, "document.querySelector('.admin .detail h3')")
+    # suspend goes through a confirmation dialog; cancelling changes nothing
+    a.page.click("text=Suspend account")
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    a.page.click("[data-role=dlgcancel]")
+    assert b.page.evaluate("fetch('/api/auth/me').then(r => r.status)") == 200
+    a.page.click("text=Suspend account")
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    a.page.click("[data-role=dlgok]")
+    wait(a.page, "document.querySelector('.admin .detail').textContent.includes('Restore account')")
     assert b.page.evaluate("fetch('/api/auth/me').then(r => r.status)") == 401   # their session ended
-    a.page.click(".admin-user button")
-    wait(a.page, "!document.querySelector('.admin-user').textContent.includes('suspended')")
-    a.page.click("[data-role=regtoggle]")
-    wait(a.page, "document.querySelector('[data-role=regtoggle]').textContent === 'Open registration'")
+    a.page.click("text=Restore account")
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    a.page.click("[data-role=dlgok]")
+    wait(a.page, "document.querySelector('.admin .detail').textContent.includes('Suspend account')")
+    # delete needs the typed username
+    a.page.click("text=Delete account")
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    assert a.page.is_disabled("[data-role=dlgok]")
+    a.page.fill("#admin-dlg-typed", "bobby")
+    assert not a.page.is_disabled("[data-role=dlgok]")
+    a.page.click("[data-role=dlgcancel]")
+
+    a.page.click("#admintab-audit")
+    wait(a.page, "document.querySelector('.admin table.data') && document.querySelector('.admin').textContent.includes('account suspend')")
+    assert "Verified" in a.page.inner_text(".admin")
+    a.page.click("#admintab-dashboard")
+    wait(a.page, "document.querySelector('.admin .tile-value')")
+    a.page.click("text=Close registration")
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    a.page.click("[data-role=dlgok]")
+    wait(a.page, "document.body.textContent.includes('Open registration')")
     c = make("carol")
     c.page.goto(c.base + "/register")
     c.page.fill("#reg-user", "carol"); c.page.fill("#reg-pass", "correct horse 7 battery"); c.page.fill("#reg-pass2", "correct horse 7 battery")
     c.page.click("button[data-role=submit]")
     wait(c.page, "document.querySelector('#status').textContent.toLowerCase().includes('closed')", timeout=60000)
+
+
+def test_a_support_administrator_sees_only_the_sections_of_that_role(make, server):
+    a = make("sam")
+    ui_register(a)
+    promote(server, "sam", "support")
+    a.page.goto(a.base + "/inbox")
+    wait(a.page, "!document.getElementById('nav-admin').hidden")
+    a.page.click("#nav-admin a")
+    wait(a.page, "document.querySelector('[role=tab]')")
+    assert a.page.eval_on_selector_all("[role=tab]", "els => els.map(e => e.textContent)") == ["Dashboard", "Users", "Health"]
+    a.page.click("#admintab-users")
+    wait(a.page, "document.querySelector('.admin table.data')")
+    a.page.click("text=Details")
+    wait(a.page, "document.querySelector('.admin .detail h3')")
+    text = a.page.inner_text(".admin .detail")
+    assert "Delete account" not in text and "Sign out everywhere" not in text    # buttons for rights the role lacks are not offered

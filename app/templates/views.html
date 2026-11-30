@@ -561,13 +561,18 @@
 </section></template>
 
 <template id="v-admin"><section class="admin">
-  <h1 tabindex="-1">Operator</h1>
-  <p class="hint">This page shows how the service is running and lets you manage accounts. It cannot show anyone's messages, files, keys or contact lists, and the server has no way to produce them: it only ever stores encrypted data.</p>
-  <div class="card"><h2>Service</h2><div data-role="overview"></div>
-    <p><button type="button" class="button small" data-role="reload">Refresh</button>
-    <button type="button" class="button small" data-role="regtoggle"></button></p></div>
-  <div class="card"><h2>Accounts</h2>
-    <form data-role="userform" class="inline"><label for="admin-q">Username starts with</label> <input id="admin-q" type="search" maxlength="32" autocomplete="off"> <button class="button small">Search</button></form>
-    <ul class="plain" data-role="users"></ul><p><button type="button" class="button small" data-role="more" hidden>More</button></p></div>
-  <div class="card"><h2>Security events</h2><p class="hint">Counts and categories only. No usernames, no addresses, no message data.</p><ul class="plain" data-role="events"></ul></div>
+  <h1 tabindex="-1">Administration</h1>
+  <p class="hint" data-role="whoami"></p>
+  <div class="tabs" role="tablist" aria-label="Administration sections" data-role="tabs"></div>
+  <div class="card" role="tabpanel" data-role="panel" tabindex="-1"></div>
+  <p class="hint">This area shows how the service is running and lets authorised administrators manage accounts. It cannot show anyone's messages, files, keys or contact lists, and the server has no way to produce them: it only stores encrypted data.</p>
+  <dialog class="confirm" data-role="dialog" aria-labelledby="admin-dlg-title">
+    <form method="dialog" data-role="dlgform">
+      <h2 id="admin-dlg-title" data-role="dlgtitle"></h2>
+      <p data-role="dlgtext"></p>
+      <div data-role="dlgtyped" hidden><label for="admin-dlg-typed" data-role="dlgtypedlabel"></label><input id="admin-dlg-typed" autocomplete="off" maxlength="64"></div>
+      <p class="row"><button class="button small" value="cancel" data-role="dlgcancel" type="button">Cancel</button>
+      <button class="button small danger" data-role="dlgok" type="submit" value="ok">Confirm</button></p>
+    </form>
+  </dialog>
 </section></template>

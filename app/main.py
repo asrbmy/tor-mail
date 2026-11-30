@@ -8,6 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -21,7 +22,7 @@ from app.metrics import Metrics, MetricsMiddleware
 from app.routes import account, admin, auth, chats, health, keys, mailbox, pages
 from app.services import admin as admin_svc
 from app.security.headers import STATIC_HEADERS, BodySizeLimitMiddleware, SecurityHeadersMiddleware, StaticOnlyGzip
-from app.security.passwords import PasswordService
+from app.security.passwords import AuthBusy, PasswordService
 
 log = logging.getLogger("tormail")
 
@@ -83,6 +84,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:  # noqa: BLE001 - the database may be the thing that is down
             log.warning("event=error_record_failed")
 
+    @app.exception_handler(AuthBusy)
+    async def _auth_busy(_: Request, __: AuthBusy) -> JSONResponse:
+        return JSONResponse({"detail": "The service is busy. Try again in a few seconds."}, status_code=503, headers={"Retry-After": "5"})
+
     @app.exception_handler(SQLAlchemyError)
     async def _database_error(_: Request, exc: SQLAlchemyError) -> JSONResponse:
         note_error("database_error", exc)
@@ -98,7 +103,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse({"detail": "Internal error"}, status_code=500, headers={k.decode(): v.decode() for k, v in STATIC_HEADERS.items()})
 
     app.add_middleware(StaticOnlyGzip)
-    app.add_middleware(MetricsMiddleware, metrics=app.state.metrics)
+    async def rate_limited() -> None:
+        """One folded event row per minute (the record() fold adds a count). Runs off the event loop; a database failure is ignored."""
+        def write() -> None:
+            try:
+                with app.state.session_factory() as db:
+                    admin_svc.record(db, "rate_limited", "")
+                    db.commit()
+            except Exception:  # noqa: BLE001
+                log.warning("event=error_record_failed")
+        await anyio.to_thread.run_sync(write)
+
+    app.add_middleware(MetricsMiddleware, metrics=app.state.metrics, on_rate_limited=rate_limited)
     blob_path = re.compile(r"^/api/chats/[0-9a-fA-F-]{36}/blobs$")
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes,
                        overrides=[(blob_path, settings.chat_max_blob_bytes + 1024)])

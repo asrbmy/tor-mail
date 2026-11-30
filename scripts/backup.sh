@@ -37,6 +37,7 @@ status() {   # status ok|failed
   printf '{"ok": %s, "at": "%s", "file": "%s", "bytes": %s, "sha256": "%s", "kept": %s, "encrypted": true, "restore_verified_at": %s}\n' \
     "$ok" "$stamp" "$(basename "$final")" "${size:-0}" "${sum:-}" "${kept:-0}" "$verified" > "$STATUS_DIR/backup.json.new"
   mv "$STATUS_DIR/backup.json.new" "$STATUS_DIR/backup.json"
+  tr -d '\n' < "$STATUS_DIR/backup.json" >> "$STATUS_DIR/backup-history.jsonl"; echo >> "$STATUS_DIR/backup-history.jsonl"
 }
 fail() { echo "event=backup_failed reason=$1" >&2; status failed; exit 1; }
 

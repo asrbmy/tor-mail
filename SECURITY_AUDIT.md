@@ -118,3 +118,10 @@ signatures and refuses rollbacks.
 3. Commission an independent review of `crypto.js`, `chat.js` and the key-change flow.
 4. Split the database roles.
 5. Consider reproducible builds and published release hashes for independent verification of the JavaScript.
+
+## Scanner run, 30 November 2026
+- `bandit -r app scripts -ll` (medium and high severity): no findings.
+- `pip-audit -r requirements.lock`: no known vulnerabilities reported at the time of the run.
+- `semgrep` was started with the Python and JavaScript rule packs but was stopped by a timeout before finishing, so **no Semgrep result exists**. The vendored `openpgp.min.js` was not re-checked against advisories in this run.
+- Found and fixed: unlimited concurrent Argon2id hashing (memory exhaustion under a login burst). Now capped, see `docs/SCALING.md` item 3 and `tests/test_auth_concurrency.py`.
+- Not done from the audit prompt: MFA and re-authentication for administrators, an external dependency scan in CI beyond the existing workflow, reproducible client builds, an independent audit.

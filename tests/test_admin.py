@@ -13,9 +13,9 @@ FORBIDDEN_KEYS = {"ciphertext", "subject", "body", "public_key", "public_key_arm
 SECRET_MARKERS = ("BEGIN PGP", "SECRET-PLAINTEXT-MARKER", "meta-")
 
 
-def make_admin(app, name):
+def make_admin(app, name, role="owner"):
     with app.state.session_factory() as db:
-        admin_svc.set_admin(db, name, True)
+        admin_svc.set_admin(db, name, role)
 
 
 @pytest.fixture
@@ -43,6 +43,7 @@ def test_only_the_server_command_line_creates_admins(app, trio, monkeypatch):
     monkeypatch.setattr(cli, "sessionmaker", lambda _engine: (lambda: app.state.session_factory()))
     main = cli.main
     assert main(["promote", "nobody-here"]) == 1
+    assert main(["promote", "alice", "emperor"]) == 2
     assert main([]) == 2
     make_admin(app, "alice")
     r = a.c.get("/api/admin/overview")
@@ -67,7 +68,10 @@ def test_no_admin_response_contains_content_keys_or_ciphertext(app, ops):
     chat = direct(a, b)
     say(a, chat, "SECRET-PLAINTEXT-MARKER")
     group(a, ["bobby"], "title")
-    for method, path in [("get", "/api/admin/overview"), ("get", "/api/admin/users"), ("get", "/api/admin/events")]:
+    for method, path in [("get", "/api/admin/overview"), ("get", "/api/admin/users"), ("get", "/api/admin/events"),
+                         ("get", "/api/admin/health"), ("get", "/api/admin/delivery"), ("get", "/api/admin/security"), ("get", "/api/admin/audit"),
+                         ("get", "/api/admin/audit/verify"), ("get", "/api/admin/admins"), ("get", "/api/admin/backups"), ("get", "/api/admin/releases"),
+                         ("get", "/api/admin/errors"), ("get", "/api/admin/users/bobby"), ("get", "/api/admin/me")]:
         r = c.c.request(method.upper(), path)
         assert r.status_code == 200, path
         keys = {k for _, k in walk(r.json())}
@@ -75,7 +79,8 @@ def test_no_admin_response_contains_content_keys_or_ciphertext(app, ops):
         assert not any(m in r.text for m in SECRET_MARKERS)
     # every admin route in the API schema was exercised above or is a write that returns no body
     ops_found = {(m, p) for p, item in app.openapi()["paths"].items() if p.startswith("/api/admin") for m in item}
-    assert {m for m, _ in ops_found} <= {"get", "post", "put"} and len(ops_found) == 6
+    assert {m for m, _ in ops_found} <= {"get", "post", "put"}
+    assert len(ops_found) == 20          # a new admin route must be added to the list above (and so to this scan)
 
 
 def test_admin_role_does_not_open_other_peoples_chats_mail_or_blobs(app, ops):
@@ -110,8 +115,8 @@ def test_suspension_blocks_signin_ends_sessions_and_is_reversible(app, ops):
     assert fresh.post("/api/auth/login", json={"username": "bobby", "password": "wrong password 12345"}).status_code == 401   # no hint without the password
     assert c.c.post("/api/admin/users/bobby/unsuspend", headers=c.h).status_code == 204
     assert fresh.post("/api/auth/login", json={"username": "bobby", "password": PW}).status_code == 200
-    kinds = [e["kind"] for e in c.c.get("/api/admin/events").json()["items"]]
-    assert "admin_suspend" in kinds and "admin_unsuspend" in kinds
+    acts = [e["action"] for e in c.c.get("/api/admin/audit").json()["items"]]
+    assert "account_suspend" in acts and "account_unsuspend" in acts
 
 
 def test_suspension_guards(app, ops):
@@ -137,7 +142,7 @@ def test_user_list_has_account_facts_only_and_paginates(app, ops):
     _, _, c = ops
     rows = c.c.get("/api/admin/users?limit=2").json()
     assert len(rows["items"]) == 2 and rows["has_more"] is True
-    assert set(rows["items"][0]) == {"username", "created_at", "last_login_at", "suspended", "admin"}
+    assert set(rows["items"][0]) == {"username", "created_at", "last_login_at", "suspended", "admin", "role"}
     assert [u["username"] for u in c.c.get("/api/admin/users?q=bo").json()["items"]] == ["bobby"]
     assert c.c.get("/api/admin/users?q=%25").json()["items"] == []                  # wildcards are not interpreted
 
@@ -161,8 +166,8 @@ def test_event_purge_and_vocabulary(app):
     from datetime import timedelta
     from app.models import utcnow
     with app.state.session_factory() as db:
-        admin_svc.record(db, "admin_login", "", utcnow() - timedelta(days=45))
-        admin_svc.record(db, "admin_login", "")
+        admin_svc.record(db, "server_error", "", utcnow() - timedelta(days=45))
+        admin_svc.record(db, "database_error", "")
         db.commit()
         assert admin_svc.purge_events(db) == 1
         with pytest.raises(ValueError):

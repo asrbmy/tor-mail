@@ -23,8 +23,8 @@ class Metrics:
 
 
 class MetricsMiddleware:
-    def __init__(self, app: ASGIApp, metrics: Metrics) -> None:
-        self.app, self.metrics = app, metrics
+    def __init__(self, app: ASGIApp, metrics: Metrics, on_rate_limited=None) -> None:
+        self.app, self.metrics, self.on_rate_limited = app, metrics, on_rate_limited
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"].startswith("/static/"):
@@ -48,5 +48,7 @@ class MetricsMiddleware:
             m.by_class[f"{status // 100}xx"] = m.by_class.get(f"{status // 100}xx", 0) + 1
             if status == 429:
                 m.rate_limited += 1
+                if self.on_rate_limited:
+                    await self.on_rate_limited()                   # a counter row only: no path, no user, no address
             if not scope["path"].startswith("/api/chats") or scope.get("query_string", b"").find(b"wait=") == -1:   # long polls would skew latency
                 m.latency_ms.append((time.perf_counter() - start) * 1000)

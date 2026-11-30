@@ -400,3 +400,26 @@ fieldset.choice { border: 0; padding: 0; margin: 0; }
 .badge.muted { background: var(--muted); color: var(--card); }
 .inline-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 .inline-actions button { width: auto; margin: 0; }
+
+/* admin sections */
+.admin .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.admin .table-wrap { overflow-x: auto; margin: .6rem 0; }
+.admin table.data { width: 100%; border-collapse: collapse; font-size: .92rem; }
+.admin table.data th, .admin table.data td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
+.admin table.data th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.admin table.data .button { width: auto; margin: 0; }
+.admin .state { padding: .9rem; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); }
+.admin .state-error { border-color: var(--t-bad); color: var(--t-bad); }
+.admin .skeleton { display: grid; gap: .5rem; padding: .5rem 0; }
+.admin .skeleton span { height: 1rem; border-radius: 6px; background: var(--line); animation: admin-pulse 1.2s ease-in-out infinite; }
+.admin .skeleton span:nth-child(2) { width: 80%; } .admin .skeleton span:nth-child(3) { width: 60%; }
+@keyframes admin-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .admin .skeleton span { animation: none; } }
+.admin .pager .button, .admin .detail p .button { width: auto; margin-right: .5rem; }
+.admin .detail { margin-top: 1rem; border-top: 1px solid var(--line); }
+.admin select { min-height: 40px; }
+.admin dialog.confirm { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--fg); max-width: min(30rem, 92vw); padding: 1.1rem; }
+.admin dialog.confirm::backdrop { background: rgba(0, 0, 0, .55); }
+.admin dialog.confirm .button { width: auto; }
+.admin dialog.confirm .row { display: flex; gap: .6rem; justify-content: flex-end; margin-top: 1rem; }
+.admin dialog.confirm input { width: 100%; }

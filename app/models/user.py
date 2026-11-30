@@ -19,6 +19,7 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=text("false"))
+    admin_role: Mapped[str | None] = mapped_column(String(16), nullable=True)      # owner | security | support | operator; set only from the server command line
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 

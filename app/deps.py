@@ -61,15 +61,36 @@ def require_csrf(request: Request, auth: AuthContext = Depends(current_auth)) ->
 
 
 def require_admin(auth: AuthContext = Depends(current_auth)) -> AuthContext:
-    """Operator access. The role is a database flag that only the server's command line can set. It grants the admin API
+    """Any administrator. The role is a database flag that only the server's command line can set. It grants the admin API
     and nothing else: chat and mail endpoints still check membership and ownership exactly as for anyone else."""
     if not auth.user.is_admin:
         raise HTTPException(status_code=404, detail="Not found")        # 404 so the existence of the admin area is not advertised
     return auth
 
 
-def require_admin_csrf(request: Request, auth: AuthContext = Depends(require_admin)) -> AuthContext:
+def _csrf_ok(request: Request, auth: AuthContext) -> None:
     sent = request.headers.get("x-csrf-token", "")
     if not hmac.compare_digest(sent.encode(), auth.csrf.encode()):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")
+
+
+def require_admin_csrf(request: Request, auth: AuthContext = Depends(require_admin)) -> AuthContext:
+    _csrf_ok(request, auth)
     return auth
+
+
+def require_perm(permission: str, write: bool = False):
+    """Dependency factory: the caller must be an administrator whose role grants `permission`. Non-administrators get 404;
+    an administrator without the permission gets 403 and the attempt is written to the audit log. Checked on every request,
+    on the server, from the database: the front end hiding a button is only a convenience."""
+    from app.services import admin as admin_svc, audit
+
+    def dep(request: Request, auth: AuthContext = Depends(require_admin), db=Depends(get_db)) -> AuthContext:
+        if write:
+            _csrf_ok(request, auth)
+        if not admin_svc.can(auth.user, permission):
+            audit.write(db, auth.user.username, admin_svc.role_of(auth.user) or "none", "denied", permission, "denied", request.method)
+            db.commit()
+            raise HTTPException(status_code=403, detail="Your administrator role does not allow this.")
+        return auth
+    return dep
