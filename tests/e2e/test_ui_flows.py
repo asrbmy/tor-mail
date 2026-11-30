@@ -16,6 +16,8 @@ def ui_register(s):
 
 
 def goto_link(s, href):
+    if s.page.is_visible("#menu-btn"):                      # phone layout: the navigation is a drawer
+        s.page.click("#menu-btn"); s.page.wait_for_timeout(300)
     s.page.click(f"nav a[href='{href}']")
     wait(s.page, f"location.pathname === '{href}'")
 
@@ -84,11 +86,13 @@ def test_settings_password_change_sessions_and_delete_account(make, tmp_path, se
     s = make("alice")
     ui_register(s)
     goto_link(s, "/settings")
+    s.page.click("#tab-security")
     wait(s.page, "document.querySelectorAll('.sessions li').length >= 1")
     s.page.fill("#pw-current", LOGIN_PW); s.page.fill("#pw-new", "brand new password 999"); s.page.fill("#pw-new2", "brand new password 999")
     s.page.click("form[data-role=pwform] button")
     wait(s.page, "document.getElementById('status').classList.contains('ok')")
     # delete the account
+    s.page.click("#tab-account")
     s.page.fill("#del-pass", "brand new password 999")
     s.page.check("#del-ack")
     s.page.click("form[data-role=delform] button")
@@ -149,13 +153,21 @@ def test_axe_accessibility_audit(browser, server, tmp_path, scheme):
         s.page.goto(s.base + "/keys"); s.open_keys(); s.create_key(tmp_path)
         compose(s, "alice", "Note to self", "hello")
         failures = {}
-        for path in ("/", "/privacy", "/inbox", "/sent", "/compose", "/settings", "/keys"):
+        for path in ("/", "/privacy", "/inbox", "/starred", "/archive", "/sent", "/compose", "/settings", "/keys"):
             s.page.goto(s.base + path)
             wait(s.page, "document.querySelector('#view h1, #view h2')")
             s.page.add_script_tag(path=str(AXE))
             res = s.page.evaluate("async () => (await axe.run(document, {runOnly: ['wcag2a','wcag2aa','wcag21aa']})).violations.map(v => v.id + ': ' + v.nodes.map(n => n.target.join(' ')).join(' | '))")
             if res:
                 failures[path] = res
+        for tab in ("appearance", "privacy", "security", "encryption", "account", "about"):          # every settings category
+            s.page.goto(s.base + "/settings")
+            wait(s.page, "document.querySelector('#tab-general')")
+            s.page.click(f"#tab-{tab}")
+            s.page.add_script_tag(path=str(AXE))
+            res = s.page.evaluate("async () => (await axe.run(document, {runOnly: ['wcag2a','wcag2aa','wcag21aa']})).violations.map(v => v.id + ': ' + v.nodes.map(n => n.target.join(' ')).join(' | '))")
+            if res:
+                failures["/settings#" + tab] = res
         assert not failures, failures
     finally:
         ctx.close()

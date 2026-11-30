@@ -1,0 +1,74 @@
+{
+  "config": {
+    "pairs": 10,
+    "accounts": 20,
+    "duration_s": 20,
+    "send_rate_per_sender_per_s": 2.0
+  },
+  "setup": {
+    "accounts_registered": 20,
+    "seconds": 2.4,
+    "register_ms": {
+      "p50": 316.3,
+      "p95": 2187.7
+    }
+  },
+  "run_wall_seconds": 25.0,
+  "requests": {
+    "fetch_messages": {
+      "count": 810,
+      "errors": 0,
+      "p50_ms": 57.0,
+      "p95_ms": 103.9,
+      "p99_ms": 140.1,
+      "max_ms": 199.3
+    },
+    "list_chats": {
+      "count": 100,
+      "errors": 0,
+      "p50_ms": 59.7,
+      "p95_ms": 129.8,
+      "p99_ms": 177.7,
+      "max_ms": 177.7
+    },
+    "list_inbox": {
+      "count": 100,
+      "errors": 0,
+      "p50_ms": 69.0,
+      "p95_ms": 170.7,
+      "p99_ms": 195.6,
+      "max_ms": 195.6
+    },
+    "longpoll(<=5s)": {
+      "count": 810,
+      "errors": 0,
+      "p50_ms": 137.4,
+      "p95_ms": 433.8,
+      "p99_ms": 5038.1,
+      "max_ms": 5058.0
+    },
+    "send": {
+      "count": 400,
+      "errors": 0,
+      "p50_ms": 116.7,
+      "p95_ms": 184.2,
+      "p99_ms": 224.7,
+      "max_ms": 244.7
+    }
+  },
+  "errors_by_name": {},
+  "errors_by_status": {},
+  "messages": {
+    "sent_ok": 400,
+    "delivered_to_receiver": 400,
+    "lost": 0,
+    "duplicates_seen": 0,
+    "send_throughput_per_s": 16.0
+  },
+  "delivery_latency_ms": {
+    "p50": 219.8,
+    "p95": 339.0,
+    "p99": 380.2,
+    "mean": 228.3
+  }
+}

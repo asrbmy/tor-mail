@@ -19,6 +19,7 @@
   var chats = {};            // id -> chat item from the server
   var stores = {};           // id -> { events: {seq: ev}, deleted: {seq:1}, min, max, more, busy }
   var titles = {};           // meta ciphertext -> title
+  var rosters = {};          // meta ciphertext -> member list signed by a group admin (null if absent or not trustworthy)
   var previews = {};         // last message id -> short text
   var files = {};            // blob id -> { url, signature, mime }
   var listeners = [];
@@ -40,11 +41,24 @@
   function prefs() {
     var p = {};
     try { p = JSON.parse(localStorage.getItem(prefKey()) || '{}'); } catch (e) { p = {}; }
-    return { receipts: p.receipts !== false };
+    p.receipts = p.receipts !== false;
+    return p;
   }
   function setPref(name, value) {
     var p = prefs(); p[name] = value;
     try { localStorage.setItem(prefKey(), JSON.stringify(p)); } catch (e) { /* storage unavailable */ }
+    emit('chats');
+  }
+  // Pin / mute / archive are personal view settings kept in this browser only. The service is never told which chats
+  // you pin or mute, so it learns nothing new from them (they do not sync between your devices).
+  function flagKey() { return 'tormail:chatflags:' + me(); }
+  function flags() { try { return JSON.parse(localStorage.getItem(flagKey()) || '{}'); } catch (e) { return {}; } }
+  function flag(chatId, name) { var f = flags()[chatId]; return !!(f && f[name]); }
+  function setFlag(chatId, name, on) {
+    var all = flags(), f = all[chatId] || {};
+    if (on) { f[name] = true; } else { delete f[name]; }
+    if (Object.keys(f).length) { all[chatId] = f; } else { delete all[chatId]; }
+    try { localStorage.setItem(flagKey(), JSON.stringify(all)); } catch (e) { /* storage unavailable */ }
     emit('chats');
   }
   function localReadKey() { return 'tormail:chatread:' + me(); }
@@ -70,7 +84,7 @@
     var local = localRead()[chat.id] || 0;
     return Math.max(0, Math.min(chat.unread, chat.last_seq - local));
   }
-  function unreadTotal() { return list().reduce(function (n, c) { return n + (unread(c) ? 1 : 0); }, 0); }
+  function unreadTotal() { return list().reduce(function (n, c) { return n + (unread(c) && !flag(c.id, 'muted') && !flag(c.id, 'archived') ? 1 : 0); }, 0); }
   function preview(chat) {
     var m = chat.last_message;
     if (!m) { return ''; }
@@ -222,9 +236,12 @@
           var keys = [];
           for (var j = 0; j < c.members.length; j++) { var k = await M.senderKey(c.members[j].username); if (k) { keys.push(k.armored); } }
           var r = await C.decryptObject({ armored: c.meta_ciphertext, keys: M.state.unlocked, senderPublics: keys });
-          titles[c.meta_ciphertext] = r.object.t === 'meta' && typeof r.object.title === 'string' && r.signature === 'valid'
-            ? r.object.title.slice(0, 80) : 'Group chat';
-        } catch (e) { titles[c.meta_ciphertext] = 'Group chat'; }
+          var good = r.object.t === 'meta' && typeof r.object.title === 'string' && r.signature === 'valid';
+          titles[c.meta_ciphertext] = good ? r.object.title.slice(0, 80) : 'Group chat';
+          // The roster only counts if an admin of this chat signed it (the signature was checked against the members' keys above).
+          var signer = good && c.members.filter(function (m) { return m.username === r.object.by && m.role === 'admin'; })[0];
+          rosters[c.meta_ciphertext] = signer && Array.isArray(r.object.roster) ? r.object.roster.slice(0, 500).map(String) : null;
+        } catch (e) { titles[c.meta_ciphertext] = 'Group chat'; rosters[c.meta_ciphertext] = null; }
         changed = true;
       }
       var m = c.last_message;
@@ -301,6 +318,16 @@
     var pubs = (await M.recipientKeys(names, { accept: opts && opts.acceptKeyChange })).concat([id.publicKey]);
     return { id: id, pubs: pubs };
   }
+  function transient(e) { return !e || e.status === undefined || e.status === 502 || e.status === 503 || e.status === 504 || e.name === 'TypeError'; }
+  async function postWithRetry(path, body) {
+    var delays = [800, 2500, 6000];
+    for (var i = 0; ; i++) {
+      try { return await M.request('POST', path, body); } catch (e) {
+        if (!transient(e) || i >= delays.length) { throw e; }
+        await new Promise(function (r) { setTimeout(r, delays[i]); });
+      }
+    }
+  }
   async function post(chatId, kind, fields, opts) {
     opts = opts || {};
     for (var attempt = 0; ; attempt++) {
@@ -323,7 +350,10 @@
       if (kind === 'msg') { payload.files = fmeta; }
       var armored = await C.encryptObject({ signingKey: prep.id.signer, publics: prep.pubs, object: payload });
       try {
-        var item = await M.request('POST', '/api/chats/' + chatId + '/messages', { ciphertext: armored, members_version: c.members_version, blob_ids: blobIds, ttl_seconds: opts.ttl || undefined });
+        // The same request (same ciphertext, same client_id) is retried when the network or the service hiccups. The server stores
+        // it once, so a retry after a lost response can never create a duplicate message.
+        var item = await postWithRetry('/api/chats/' + chatId + '/messages', { ciphertext: armored, members_version: c.members_version, blob_ids: blobIds,
+          ttl_seconds: opts.ttl || undefined, client_id: payload.id });
         var s = storeFor(chatId);
         s.events[item.seq] = { seq: item.seq, sender: me(), expiresAt: item.expires_at ? Date.parse(item.expires_at) : null, createdAt: Date.parse(item.created_at),
           blobs: item.blobs || [], payload: payload, signature: 'valid', problem: null, senderVerified: true };
@@ -370,7 +400,14 @@
   async function metaFor(titleText, names, opts) {
     var id = await M.identity();
     var pubs = (await M.recipientKeys(names.filter(function (n) { return n !== me(); }), { accept: opts && opts.acceptKeyChange })).concat([id.publicKey]);
-    return C.encryptObject({ signingKey: id.signer, publics: pubs, object: { v: 1, t: 'meta', title: titleText, by: me(), ts: Date.now() } });
+    return C.encryptObject({ signingKey: id.signer, publics: pubs, object: { v: 1, t: 'meta', title: titleText, by: me(), ts: Date.now(), roster: names.slice().sort() } });
+  }
+  // Members the server lists that the latest admin-signed roster does not contain: a hostile or buggy server added them.
+  // Removals never trigger this (the roster can only be older than the list). Groups without a roster are not checked.
+  function unexpectedMembers(c) {
+    var r = c && c.kind === 'group' ? rosters[c.meta_ciphertext] : null;
+    if (!r) { return []; }
+    return c.members.map(function (m) { return m.username; }).filter(function (n) { return r.indexOf(n) === -1; });
   }
   async function createDirect(username) {
     await M.identity();
@@ -460,8 +497,8 @@
     EMOJI: EMOJI, TTL_LABELS: TTL_LABELS, LIMITS: LIMITS,
     onChange: function (f) { listeners.push(f); return function () { listeners = listeners.filter(function (x) { return x !== f; }); }; },
     start: start, stop: stop, refreshAll: refreshAll, refreshChat: refreshChat,
-    list: list, get: get, title: title, others: others, unread: unread, unreadTotal: unreadTotal, preview: preview, ttlLabel: ttlLabel,
-    prefs: prefs, setPref: setPref,
+    list: list, get: get, title: title, unexpectedMembers: unexpectedMembers, others: others, unread: unread, unreadTotal: unreadTotal, preview: preview, ttlLabel: ttlLabel,
+    prefs: prefs, setPref: setPref, flag: flag, setFlag: setFlag,
     loadLatest: loadLatest, loadOlder: loadOlder, timeline: timeline, hasMore: hasMore, deletedCount: deletedCount,
     sendText: sendText, edit: edit, react: react, removeMessage: removeMessage, markRead: markRead,
     createDirect: createDirect, createGroup: createGroup, addMembers: addMembers, removeMember: removeMember, rename: rename, setRole: setRole, setTtl: setTtl, hide: hide,

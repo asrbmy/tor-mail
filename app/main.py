@@ -4,18 +4,23 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings, get_settings
 from app.database import make_engine
-from app.routes import account, auth, chats, health, keys, mailbox, pages
-from app.security.headers import BodySizeLimitMiddleware, SecurityHeadersMiddleware, StaticOnlyGzip
+from app.metrics import Metrics, MetricsMiddleware
+from app.routes import account, admin, auth, chats, health, keys, mailbox, pages
+from app.services import admin as admin_svc
+from app.security.headers import STATIC_HEADERS, BodySizeLimitMiddleware, SecurityHeadersMiddleware, StaticOnlyGzip
 from app.security.passwords import PasswordService
 
 log = logging.getLogger("tormail")
@@ -28,14 +33,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # No interactive docs or OpenAPI schema exposed in production.
     docs_enabled = settings.env != "production"
+    @asynccontextmanager
+    async def lifespan(app_: FastAPI):
+        yield
+        # Graceful shutdown: tell readiness probes, release every long-poll request so connections close cleanly, close the pool.
+        app_.state.shutting_down = True
+        for events in list(app_.state.chat_waiters.values()):
+            for ev in list(events):
+                ev.set()
+        app_.state.engine.dispose()
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Tor-Mail",
         docs_url="/docs" if docs_enabled else None,
         redoc_url=None,
         openapi_url="/openapi.json" if docs_enabled else None,
     )
     app.state.settings = settings
-    app.state.engine = make_engine(settings.database_url)
+    app.state.engine = make_engine(settings.database_url, settings)
+    app.state.shutting_down = False
+    app.state.started_at = time.time()
+    app.state.metrics = Metrics()
+    last_event: dict[str, float] = {}
     app.state.session_factory = sessionmaker(app.state.engine, expire_on_commit=False)
     # Outside production an unset key is replaced by a random per-process one (production refuses to start without it).
     app.state.secret = settings.secret_key.encode() if settings.secret_key else secrets.token_bytes(32)
@@ -51,7 +71,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         errors = [{"loc": [str(p) for p in e["loc"]], "msg": e["msg"]} for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)
 
+    def note_error(kind: str, exc: Exception) -> None:
+        """Puts at most one line a minute per kind into the operator's event list (class name only)."""
+        if time.monotonic() - last_event.get(kind, -1e9) < 60:
+            return
+        last_event[kind] = time.monotonic()
+        try:
+            with app.state.session_factory() as db:
+                admin_svc.record(db, kind, type(exc).__name__)
+                db.commit()
+        except Exception:  # noqa: BLE001 - the database may be the thing that is down
+            log.warning("event=error_record_failed")
+
+    @app.exception_handler(SQLAlchemyError)
+    async def _database_error(_: Request, exc: SQLAlchemyError) -> JSONResponse:
+        note_error("database_error", exc)
+        # A database outage or timeout is answered with 503 and a retry hint instead of a crash. Only the exception class is logged.
+        log.error("event=database_error kind=%s", type(exc).__name__)
+        return JSONResponse({"detail": "The service is temporarily unavailable. Try again shortly."}, status_code=503,
+                            headers={"Retry-After": "5"})
+
+    @app.exception_handler(Exception)
+    async def _unexpected_error(_: Request, exc: Exception) -> JSONResponse:
+        note_error("server_error", exc)
+        log.error("event=unhandled_error kind=%s", type(exc).__name__)       # never the message or traceback: they can hold user data
+        return JSONResponse({"detail": "Internal error"}, status_code=500, headers={k.decode(): v.decode() for k, v in STATIC_HEADERS.items()})
+
     app.add_middleware(StaticOnlyGzip)
+    app.add_middleware(MetricsMiddleware, metrics=app.state.metrics)
     blob_path = re.compile(r"^/api/chats/[0-9a-fA-F-]{36}/blobs$")
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes,
                        overrides=[(blob_path, settings.chat_max_blob_bytes + 1024)])
@@ -63,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mailbox.router)
     app.include_router(keys.router)
     app.include_router(chats.router)
+    app.include_router(admin.router)
     app.include_router(pages.router)
     app.state.assets = pages.asset_manifest()   # static files are fixed for the life of the process
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")

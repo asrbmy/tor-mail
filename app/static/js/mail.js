@@ -19,7 +19,7 @@
   }
   KeyChangedError.prototype = Object.create(Error.prototype);
 
-  var state = { csrf: null, username: null, unlocked: [] };
+  var state = { csrf: null, username: null, isAdmin: false, unlocked: [] };
   var listeners = [];
   function emit() { listeners.forEach(function (f) { try { f(); } catch (e) { /* listener errors must not break crypto state */ } }); }
   var recipCache = {};  // recipient keys already checked against the pins (short-lived)
@@ -52,7 +52,7 @@
   // ---- account ------------------------------------------------------------------------------------------
   async function session() {
     var me = await request('GET', '/api/auth/me');
-    state.csrf = me.csrf_token; state.username = me.username; emit();
+    state.csrf = me.csrf_token; state.username = me.username; state.isAdmin = !!me.is_admin; emit();
     return me;
   }
   async function register(username, password, onProgress) {

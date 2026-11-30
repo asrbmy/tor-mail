@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -274,13 +275,20 @@ def get_messages(db: Session, user: User, chat_id: uuid.UUID, after_seq: int | N
 
 
 def send_message(db: Session, settings: Settings, user: User, chat_id: uuid.UUID, ciphertext: str, members_version: int,
-                 blob_ids: list[uuid.UUID], now: datetime | None = None, ttl: int | None = None) -> dict:
-    """`ttl` is an optional timer for this one message. It may only be shorter than the chat's timer, never longer."""
+                 blob_ids: list[uuid.UUID], now: datetime | None = None, ttl: int | None = None, client_id: str | None = None) -> dict:
+    """`ttl` is an optional timer for this one message. It may only be shorter than the chat's timer, never longer.
+    `client_id` makes the call idempotent: a retry of a request that already succeeded returns the stored message and
+    creates nothing (the chat row is locked, so two simultaneous retries cannot both insert)."""
     now = now or utcnow()
     raw = _armored(ciphertext, settings.chat_max_message_bytes)
     if ttl is not None and ttl not in TTL_CHOICES:
         raise Invalid("Unsupported timer")
     chat, me = _membership(db, user, chat_id, lock=True)
+    if client_id:
+        prior = db.scalar(select(ChatMessage).where(ChatMessage.chat_id == chat.id, ChatMessage.sender_id == user.id, ChatMessage.client_id == client_id))
+        if prior is not None:
+            blob_ids_prior = list(db.scalars(select(ChatBlob.id).where(ChatBlob.message_id == prior.id)))
+            return _msg_item(prior, user.username, blob_ids_prior)
     if ttl is not None and chat.ttl_seconds and ttl > chat.ttl_seconds:
         raise Invalid("A message cannot outlive the chat's timer")
     ttl = ttl or chat.ttl_seconds
@@ -296,9 +304,17 @@ def send_message(db: Session, settings: Settings, user: User, chat_id: uuid.UUID
         raise Invalid("Unknown attachment")
     chat.last_seq += 1
     msg = ChatMessage(chat_id=chat.id, seq=chat.last_seq, sender_id=user.id, ciphertext=raw, size_bytes=len(raw), created_at=now,
-                      expires_at=now + timedelta(seconds=ttl) if ttl else None)
+                      expires_at=now + timedelta(seconds=ttl) if ttl else None, client_id=client_id)
     db.add(msg)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # Two identical retries raced (SQLite has no row locks): the other one won. Return what it stored.
+        db.rollback()
+        prior = db.scalar(select(ChatMessage).where(ChatMessage.chat_id == chat_id, ChatMessage.sender_id == user.id, ChatMessage.client_id == client_id)) if client_id else None
+        if prior is None:
+            raise
+        return _msg_item(prior, user.username, list(db.scalars(select(ChatBlob.id).where(ChatBlob.message_id == prior.id))))
     for b in blobs:
         b.message_id = msg.id
     me.last_read_seq = chat.last_seq

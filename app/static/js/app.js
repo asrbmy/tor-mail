@@ -56,12 +56,16 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-auth]'), function (n) {
       n.hidden = n.getAttribute('data-auth') === 'in' ? !signedIn : signedIn;
     });
+    document.body.classList.toggle('signed-in', signedIn);
+    if (!signedIn) { document.body.classList.remove('nav-open'); }
+    $('#nav-admin').hidden = !(signedIn && M.state.isAdmin);
     $('#who').textContent = signedIn ? '(' + M.state.username + ')' : '';
     var bar = $('#keybar'), st = $('#keystate');
     bar.hidden = !signedIn;
     if (signedIn && !app.chatOn) { app.chatOn = true; T.start(); }
     if (!signedIn && app.chatOn) { app.chatOn = false; T.stop(); }
     updateBadge();
+    if (signedIn) { refreshSummary(); }
     if (!signedIn) { return; }
     clear(st);
     // These words describe the real state of your key in this browser. They are not a claim about the connection.
@@ -83,6 +87,36 @@
     b.setAttribute('aria-label', n + ' chats with unread messages');
   }
   T.onChange(function (type) { if (type === 'signedout') { sessionExpired(); } else if (type === 'chats') { updateBadge(); } });
+
+  // Sidebar: drawer on small screens, collapsible on large ones (the collapsed state is remembered in this browser only).
+  function setupShell() {
+    var body = document.body, menu = $('#menu-btn'), scrim = $('#scrim'), col = $('#collapse'), KEY = 'tormail:nav-collapsed';
+    function drawer(open) {
+      body.classList.toggle('nav-open', open); menu.setAttribute('aria-expanded', String(open)); scrim.hidden = !open;
+    }
+    function collapsed(on) {
+      body.classList.toggle('nav-collapsed', on); col.setAttribute('aria-pressed', String(on));
+      col.setAttribute('aria-label', on ? 'Expand sidebar' : 'Collapse sidebar');
+      try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) { /* storage unavailable */ }
+    }
+    var saved = null; try { saved = localStorage.getItem(KEY); } catch (e) { saved = null; }
+    if (saved === '1') { collapsed(true); }
+    menu.addEventListener('click', function () { drawer(!body.classList.contains('nav-open')); });
+    scrim.addEventListener('click', function () { drawer(false); });
+    col.addEventListener('click', function () { collapsed(!body.classList.contains('nav-collapsed')); });
+    document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && body.classList.contains('nav-open')) { drawer(false); menu.focus(); } });
+    $('#nav').addEventListener('click', function (ev) { if (ev.target.closest && ev.target.closest('a')) { drawer(false); } });
+  }
+
+  // Unread count for the sidebar (a number only; the server never sees mail text).
+  function refreshSummary() {
+    if (!M.state.username) { return Promise.resolve(); }
+    return M.request('GET', '/api/summary').then(function (d) {
+      var b = $('#inbox-badge'); if (!b) { return; }
+      b.hidden = !d.inbox_unread; b.textContent = d.inbox_unread > 99 ? '99+' : String(d.inbox_unread);
+      b.setAttribute('aria-label', d.inbox_unread + ' unread messages');
+    }).catch(function () { /* the badge is a convenience */ });
+  }
 
   function onError(e) {
     if (e && e.status === 401) { sessionExpired(); return; }
@@ -124,9 +158,9 @@
     { re: /^\/$/, view: viewWelcome, auth: null },
     { re: /^\/register$/, view: viewRegister, auth: false },
     { re: /^\/login$/, view: viewLogin, auth: false },
-    { re: /^\/(inbox|sent|trash)$/, view: viewMailbox, auth: true },
+    { re: /^\/(inbox|starred|archive|sent|trash)$/, view: viewMailbox, auth: true },
     { re: /^\/compose$/, view: viewCompose, auth: true },
-    { re: /^\/message\/(inbox|sent|trash)\/([0-9a-f-]{36})$/, view: viewMessage, auth: true },
+    { re: /^\/message\/(inbox|starred|archive|sent|trash)\/([0-9a-f-]{36})$/, view: viewMessage, auth: true },
     { re: /^\/settings$/, view: viewSettings, auth: true },
     { re: /^\/keys$/, view: viewKeys, auth: true },
     { re: /^\/privacy$/, view: viewPrivacy, auth: null },
@@ -134,7 +168,7 @@
 
   var helpers = { $: $, role: role, clone: clone, clear: clear, el: el, say: say, fmt: fmt, fmtSize: fmtSize, guard: guard,
     mountUnlock: mountUnlock, navigate: function (p, r) { return navigate(p, r); }, onError: function (e) { return onError(e); } };
-  routes = routes.concat(window.TorChatUI.install(helpers));
+  routes = routes.concat(window.TorChatUI.install(helpers)).concat(window.TorAdminUI.install(helpers));
 
   function match(path) {
     for (var i = 0; i < routes.length; i++) {
@@ -153,11 +187,41 @@
     return render();
   }
 
+  // Light/dark switch. Tor Browser reports a light colour scheme to every site (fingerprinting protection), so the
+  // operating-system setting cannot be relied on. The choice is stored only in this browser.
+  function setupTheme() {
+    var btn = document.getElementById('theme-toggle'), root = document.documentElement, KEY = 'tormail:theme';
+    if (!btn) { return; }
+    function isDark() {
+      var t = root.getAttribute('data-theme');
+      if (t) { return t === 'dark'; }
+      return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    }
+    function paint() { btn.setAttribute('aria-pressed', String(isDark())); }
+    var saved = null;
+    try { saved = localStorage.getItem(KEY); } catch (e) { saved = null; }
+    if (saved === 'dark' || saved === 'light') { root.setAttribute('data-theme', saved); }
+    paint();
+    window.TorTheme = {
+      mode: function () { var t = root.getAttribute('data-theme'); return t === 'dark' || t === 'light' ? t : 'system'; },
+      set: function (m) {
+        if (m === 'system') { root.removeAttribute('data-theme'); try { localStorage.removeItem(KEY); } catch (e) { /* storage unavailable */ } }
+        else { root.setAttribute('data-theme', m); try { localStorage.setItem(KEY, m); } catch (e) { /* storage unavailable */ } }
+        paint();
+      }
+    };
+    btn.addEventListener('click', function () {
+      var next = isDark() ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem(KEY, next); } catch (e) { /* storage unavailable: the choice lasts until the page closes */ }
+      paint();
+    });
+  }
+
   // Marks the nav link for the current page (screen readers and a visual highlight).
   function markCurrentNav() {
     Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) {
-      var here = a.getAttribute('href') === location.pathname || (a.getAttribute('href') === '/inbox' && location.pathname.indexOf('/message/inbox') === 0)
-        || (a.getAttribute('href') === '/sent' && location.pathname.indexOf('/message/sent') === 0);
+      var href = a.getAttribute('href'), here = href === location.pathname || location.pathname.indexOf('/message' + href + '/') === 0;
       if (here) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
     });
   }
@@ -269,7 +333,8 @@
   }
 
   // ---- mailbox ---------------------------------------------------------------------------------------------------------
-  var FOLDER_TITLE = { inbox: 'Inbox', sent: 'Sent', trash: 'Trash' };
+  var EMPTY = { inbox: 'Your inbox is empty.', starred: 'No starred messages. Use the star on a message to keep it here.', archive: 'Nothing archived. Archive messages you want out of the inbox but not deleted.', sent: 'You have not sent anything yet.', trash: 'Trash is empty.' };
+  var FOLDER_TITLE = { inbox: 'Inbox', starred: 'Starred', archive: 'Archive', sent: 'Sent', trash: 'Trash' };
 
   function viewMailbox(args) {
     var folder = args[0], node = clone('v-mailbox');
@@ -293,9 +358,14 @@
         : 'From ' + (raw.sender || '(deleted account)');
       var when = fmt(raw.delivered_at || raw.created_at);
       role(li, 'meta').textContent = who + ' · ' + when + ' · ' + fmtSize(raw.size_bytes);
-      var isUnread = folder === 'inbox' && !raw.is_read;
-      li.classList.toggle('is-unread', isUnread);
+      var mailFolder = folder === 'inbox' || folder === 'archive' || folder === 'starred';
+      var isUnread = mailFolder && !raw.is_read;
+      li.classList.toggle('is-unread', isUnread); li.classList.toggle('is-read', mailFolder && !isUnread);
       role(li, 'unread').hidden = !isUnread;
+      var star = li.querySelector('[data-act=star]');
+      star.hidden = !mailFolder; star.setAttribute('aria-pressed', String(!!raw.starred)); star.setAttribute('aria-label', raw.starred ? 'Unstar' : 'Star');
+      var rt = li.querySelector('[data-act=readtoggle]'); rt.hidden = !mailFolder; rt.textContent = raw.is_read ? 'Mark unread' : 'Mark read';
+      var ar = li.querySelector('[data-act=archive]'); ar.hidden = !mailFolder; ar.textContent = raw.archived ? 'Move to inbox' : 'Archive';
     }
 
     function refresh() {
@@ -304,35 +374,92 @@
         var li = nodes[it.raw.id];
         if (!li) { return; }
         fill(li, it);
-        var ok = !q || matches(it, q);
+        var ok = (!q || matches(it, q)) && !(onlyUnread && it.raw.is_read);
         li.hidden = !ok;
         if (ok) { shown++; }
       });
       var extra = unread !== null ? ' (' + unread + ' unread)' : '';
       countEl.textContent = loaded ? (q ? shown + ' of ' + items.length + ' loaded messages match' : items.length + ' message' + (items.length === 1 ? '' : 's') + ' loaded' + extra) : 'Loading...';
-      emptyEl.hidden = !(loaded && items.length === 0);
       moreBtn.hidden = !cursor;
+      emptyEl.textContent = !loaded ? '' : (q || onlyUnread) && items.length ? 'No messages match.' : EMPTY[folder];
+      emptyEl.hidden = !(loaded && (items.length === 0 || shown === 0));
+      if (typeof syncBulk === 'function') { syncBulk(); }
+    }
+
+    var MAIL = folder === 'inbox' || folder === 'archive' || folder === 'starred';
+    var selected = {}, onlyUnread = false;
+    var bulk = role(node, 'bulkbar'), selAll = role(node, 'selall'), selCount = role(node, 'selcount');
+
+    function belongs(raw) { return folder === 'archive' ? raw.archived : folder === 'starred' ? raw.starred : folder === 'inbox' ? !raw.archived : true; }
+    function drop(it) { var i = items.indexOf(it); if (i >= 0) { items.splice(i, 1); } var li = nodes[it.raw.id]; if (li && li.parentNode) { li.parentNode.removeChild(li); } delete nodes[it.raw.id]; delete selected[it.raw.id]; }
+    function selectedItems() { return items.filter(function (it) { return selected[it.raw.id]; }); }
+    function syncBulk() {
+      var n = selectedItems().length;
+      bulk.hidden = !loaded || items.length === 0;
+      selCount.textContent = n ? n + ' selected' : '';
+      selAll.checked = n > 0 && n === items.filter(function (it) { return !nodes[it.raw.id].hidden; }).length;
+      var inTrash = folder === 'trash', inSent = folder === 'sent';
+      Array.prototype.forEach.call(bulk.querySelectorAll('[data-bulk]'), function (b) {
+        var k = b.getAttribute('data-bulk');
+        b.disabled = !n;
+        b.hidden = (inSent && k !== 'delete') || (inTrash && k !== 'restore' && k !== 'delete') || (MAIL && k === 'restore') || (k === 'unarchive' && folder === 'inbox') || (k === 'archive' && folder === 'archive');
+        if (k === 'delete') { b.textContent = inTrash ? 'Delete permanently' : MAIL ? 'Move to Trash' : 'Delete'; }
+      });
+    }
+
+    // One place applies a change to the server and the list, for a single message or a whole selection.
+    async function apply(kind, targets) {
+      var done = 0, failed = 0;
+      for (var i = 0; i < targets.length; i++) {
+        var it = targets[i], raw = it.raw, id = raw.id;
+        try {
+          if (kind === 'read' || kind === 'unread') { await M.request('POST', '/api/mailbox/inbox/' + id + '/read', { is_read: kind === 'read' }); raw.is_read = kind === 'read'; }
+          else if (kind === 'star' || kind === 'unstar') { await M.request('POST', '/api/mailbox/inbox/' + id + '/flags', { starred: kind === 'star' }); raw.starred = kind === 'star'; }
+          else if (kind === 'archive' || kind === 'unarchive') { await M.request('POST', '/api/mailbox/inbox/' + id + '/flags', { archived: kind === 'archive' }); raw.archived = kind === 'archive'; }
+          else if (kind === 'restore') { await M.request('POST', '/api/mailbox/trash/' + id + '/restore'); drop(it); }
+          else if (kind === 'delete') { await M.del(folder, id); drop(it); }
+          if (MAIL && !belongs(raw) && nodes[id]) { drop(it); }
+          done++;
+        } catch (e) { if (e && e.status === 401) { throw e; } failed++; }
+      }
+      refresh(); syncBulk(); refreshSummary();
+      var word = { read: 'marked read', unread: 'marked unread', star: 'starred', unstar: 'unstarred', archive: 'archived', unarchive: 'moved to the inbox', restore: 'restored to the inbox', delete: folder === 'trash' ? 'deleted permanently' : 'deleted' };
+      if (kind === 'delete' && MAIL) { word.delete = 'moved to Trash (deleted permanently after the retention period)'; }
+      say((done ? done + ' message' + (done === 1 ? '' : 's') + ' ' + word[kind] + '.' : '') + (failed ? ' ' + failed + ' could not be changed; try again.' : ''), !!failed);
     }
 
     function addItem(raw) {
       var it = { raw: raw, view: null, error: false }, li = clone('t-msgitem');
       items.push(it); nodes[raw.id] = li; listEl.appendChild(li);
+      var sel = role(li, 'sel');
+      sel.addEventListener('change', function () { if (sel.checked) { selected[raw.id] = true; } else { delete selected[raw.id]; } li.classList.toggle('is-selected', sel.checked); syncBulk(); });
       var del = li.querySelector('[data-act="delete"]'), res = li.querySelector('[data-act="restore"]');
-      del.textContent = folder === 'trash' ? 'Delete permanently' : (folder === 'inbox' ? 'Move to Trash' : 'Delete');
+      del.textContent = folder === 'trash' ? 'Delete permanently' : (MAIL ? 'Move to Trash' : 'Delete');
       res.hidden = folder !== 'trash';
+      li.querySelector('[data-act=star]').addEventListener('click', guard(function () { return apply(raw.starred ? 'unstar' : 'star', [it]); }));
+      li.querySelector('[data-act=readtoggle]').addEventListener('click', guard(function () { return apply(raw.is_read ? 'unread' : 'read', [it]); }));
+      li.querySelector('[data-act=archive]').addEventListener('click', guard(function () { return apply(raw.archived ? 'unarchive' : 'archive', [it]); }));
       del.addEventListener('click', guard(async function () {
-        if (folder !== 'inbox' && !window.confirm('Delete this message permanently? This cannot be undone.')) { return; }
-        var r = await M.del(folder, raw.id);
-        items.splice(items.indexOf(it), 1); listEl.removeChild(li); delete nodes[raw.id];
-        say(r.result === 'trashed' ? 'Moved to Trash. It is deleted permanently after the retention period.' : 'Deleted.');
-        refresh();
+        if (!MAIL && !window.confirm('Delete this message permanently? This cannot be undone.')) { return; }
+        await apply('delete', [it]);
       }));
-      res.addEventListener('click', guard(async function () {
-        await M.request('POST', '/api/mailbox/trash/' + raw.id + '/restore');
-        items.splice(items.indexOf(it), 1); listEl.removeChild(li); delete nodes[raw.id];
-        say('Restored to your inbox.'); refresh();
-      }));
+      res.addEventListener('click', guard(function () { return apply('restore', [it]); }));
     }
+
+    selAll.addEventListener('change', function () {
+      items.forEach(function (it) { var li = nodes[it.raw.id]; if (li.hidden) { return; } role(li, 'sel').checked = selAll.checked; li.classList.toggle('is-selected', selAll.checked); if (selAll.checked) { selected[it.raw.id] = true; } else { delete selected[it.raw.id]; } });
+      syncBulk();
+    });
+    Array.prototype.forEach.call(bulk.querySelectorAll('[data-bulk]'), function (b) {
+      b.addEventListener('click', guard(async function () {
+        var targets = selectedItems(), kind = b.getAttribute('data-bulk');
+        if (!targets.length) { return; }
+        if (kind === 'delete' && !MAIL && !window.confirm('Delete ' + targets.length + ' message' + (targets.length === 1 ? '' : 's') + ' permanently? This cannot be undone.')) { return; }
+        await apply(kind, targets);
+      }));
+    });
+    role(node, 'unreadwrap').hidden = !MAIL;
+    role(node, 'unreadonly').addEventListener('change', function (ev) { onlyUnread = ev.target.checked; refresh(); });
 
     async function decryptPending() {
       if (decrypting || !M.state.unlocked.length) { return; }
@@ -463,7 +590,7 @@
         return;
       }
       renderOpened(v);
-      if (folder === 'inbox' && !raw.is_read) { raw.is_read = true; M.setRead(id, true).then(updateChrome, function () { /* non-fatal */ }); }
+      if ((folder === 'inbox' || folder === 'archive' || folder === 'starred') && !raw.is_read) { raw.is_read = true; M.setRead(id, true).then(updateChrome, function () { /* non-fatal */ }); }
     }
 
     async function init() {
@@ -478,10 +605,11 @@
     }
 
     var del = role(node, 'delete'), restore = role(node, 'restore');
-    del.textContent = folder === 'trash' ? 'Delete permanently' : (folder === 'inbox' ? 'Move to Trash' : 'Delete');
+    var mailF = folder === 'inbox' || folder === 'archive' || folder === 'starred';
+    del.textContent = folder === 'trash' ? 'Delete permanently' : (mailF ? 'Move to Trash' : 'Delete');
     restore.hidden = folder !== 'trash';
     del.addEventListener('click', guard(async function () {
-      if (folder !== 'inbox' && !window.confirm('Delete this message permanently? This cannot be undone.')) { return; }
+      if (!mailF && !window.confirm('Delete this message permanently? This cannot be undone.')) { return; }
       var r = await M.del(folder, id);
       flash(r.result === 'trashed' ? 'Moved to Trash.' : 'Deleted.'); await navigate('/' + folder);
     }));
@@ -495,6 +623,29 @@
   function viewSettings() {
     var node = clone('v-settings');
     role(node, 'address').textContent = M.state.username + '@' + location.hostname;
+    var CATS = [['general', 'General'], ['appearance', 'Appearance'], ['privacy', 'Privacy'], ['security', 'Security'], ['encryption', 'Encryption'], ['account', 'Account'], ['about', 'About']];
+    var tabsEl = role(node, 'tabs'), tabBtns = {};
+    function showCat(c, focus) {
+      CATS.forEach(function (x) { var on = x[0] === c; tabBtns[x[0]].setAttribute('aria-selected', String(on)); tabBtns[x[0]].tabIndex = on ? 0 : -1; });
+      Array.prototype.forEach.call(node.querySelectorAll('[data-cat]'), function (sec) { sec.hidden = sec.getAttribute('data-cat') !== c; });
+      if (focus) { tabBtns[c].focus(); }
+    }
+    CATS.forEach(function (x, i) {
+      var b = el('button', 'tab secondary', x[1]); b.type = 'button'; b.setAttribute('role', 'tab'); b.id = 'tab-' + x[0];
+      b.addEventListener('click', function () { showCat(x[0], false); });
+      b.addEventListener('keydown', function (ev) {
+        var n = ev.key === 'ArrowRight' ? i + 1 : ev.key === 'ArrowLeft' ? i - 1 : ev.key === 'Home' ? 0 : ev.key === 'End' ? CATS.length - 1 : null;
+        if (n === null) { return; } ev.preventDefault(); showCat(CATS[(n + CATS.length) % CATS.length][0], true);
+      });
+      tabBtns[x[0]] = b; tabsEl.appendChild(b);
+    });
+    showCat('general', false);
+    ['system', 'light', 'dark'].forEach(function (m) {
+      var r = role(node, 'theme-' + m); r.checked = window.TorTheme.mode() === m;
+      r.addEventListener('change', function () { if (r.checked) { window.TorTheme.set(m); say('Theme: ' + (m === 'system' ? 'same as your device.' : m + '.')); } });
+    });
+    var compact = role(node, 'compact'); compact.checked = document.body.classList.contains('nav-collapsed');
+    compact.addEventListener('change', function () { if (document.body.classList.contains('nav-collapsed') !== compact.checked) { $('#collapse').click(); } });
 
     function lockState() {
       role(node, 'lockstate').textContent = M.state.unlocked.length ? 'Your key is unlocked in this browser.' : 'Your key is locked.';
@@ -664,5 +815,7 @@
     }
   }, 20000);
 
+  setupTheme();
+  setupShell();
   render();
 })();

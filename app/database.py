@@ -4,9 +4,16 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.pool import StaticPool
 
 
-def make_engine(url: str) -> Engine:
-    kwargs: dict = {"pool_pre_ping": True}
+def make_engine(url: str, settings=None) -> Engine:
+    """`pool_pre_ping` drops dead connections (a restarted database is picked up without restarting the app).
+    PostgreSQL gets a bounded pool, a connect timeout and a statement timeout so one slow query cannot hold the service."""
+    kwargs: dict = {"pool_pre_ping": True, "pool_recycle": 1800}
     is_sqlite = url.startswith("sqlite")
+    if not is_sqlite and settings is not None:
+        kwargs.update(pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow, pool_timeout=settings.db_pool_timeout_seconds)
+        if url.startswith(("postgresql", "postgres")):
+            kwargs["connect_args"] = {"connect_timeout": settings.db_connect_timeout_seconds,
+                                      "options": f"-c statement_timeout={settings.db_statement_timeout_ms}"}
     if is_sqlite:
         kwargs = {"connect_args": {"check_same_thread": False}}
         if url in ("sqlite://", "sqlite:///:memory:"):

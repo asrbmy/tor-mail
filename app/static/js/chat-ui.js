@@ -67,9 +67,35 @@
       h.mountUnlock(role(node, 'unlock'));
       if (!T.list().length) { try { await T.refreshAll(); } catch (e) { if (e && e.status === 401) { throw e; } } }
 
+      var filter = 'all', query = '', searchBox = role(node, 'search'), recent = role(node, 'recent'), recentLabel = role(node, 'recentlabel');
+      Array.prototype.forEach.call(node.querySelectorAll('[data-filter]'), function (b) {
+        b.addEventListener('click', function () {
+          filter = b.getAttribute('data-filter');
+          Array.prototype.forEach.call(node.querySelectorAll('[data-filter]'), function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+          renderList();
+        });
+      });
+      searchBox.addEventListener('input', function () { query = searchBox.value.trim().toLowerCase(); renderList(); });
+
       function renderList() {
-        var items = T.list();
-        clear(list);
+        var all = T.list();
+        // Search runs here, in the browser, over names and previews that were decrypted here. Nothing is sent to the server.
+        var items = all.filter(function (c) {
+          var arch = T.flag(c.id, 'archived');
+          if (filter === 'archived') { if (!arch) { return false; } }
+          else if (arch && !query) { return false; }             // archived chats stay out of the main list unless you search or open Archived
+          else if (filter !== 'all' && c.kind !== filter) { return false; }
+          return !query || (T.title(c) + ' ' + T.preview(c)).toLowerCase().indexOf(query) !== -1;
+        });
+        items.sort(function (x, y) { return (T.flag(y.id, 'pinned') ? 1 : 0) - (T.flag(x.id, 'pinned') ? 1 : 0); });   // stable: pinned first, then newest
+        clear(list); clear(recent);
+        all.slice(0, 8).forEach(function (c) {
+          var li = clone('t-recent'), a = $('a', li), nm = T.title(c);
+          a.href = '/chats/' + c.id; a.setAttribute('aria-label', 'Open chat with ' + nm);
+          role(li, 'name').textContent = nm; avatar(role(li, 'avatar'), nm);
+          recent.appendChild(li);
+        });
+        recent.hidden = recentLabel.hidden = all.length === 0;
         items.forEach(function (c) {
           var li = clone('t-chatrow'), a = $('a', li), name = T.title(c), n = T.unread(c);
           a.href = '/chats/' + c.id;
@@ -82,9 +108,15 @@
           var b = role(li, 'unread');
           if (n) { b.hidden = false; b.textContent = n > 99 ? '99+' : String(n); b.setAttribute('aria-label', n + ' unread'); }
           if (n) { li.classList.add('has-unread'); }
+          var muted = T.flag(c.id, 'muted'), pinned = T.flag(c.id, 'pinned');
+          if (muted) { b.classList.add('muted'); }
+          var marks = role(li, 'marks');
+          if (pinned) { var pm = el('span', 'mark', '\u{1F4CC}'); pm.setAttribute('role', 'img'); pm.setAttribute('aria-label', 'Pinned'); marks.appendChild(pm); }
+          if (muted) { var mm = el('span', 'mark', '\u{1F507}'); mm.setAttribute('role', 'img'); mm.setAttribute('aria-label', 'Muted'); marks.appendChild(mm); }
+          if (pinned) { li.classList.add('is-pinned'); }
           list.appendChild(li);
         });
-        empty.hidden = items.length > 0;
+        empty.hidden = all.length > 0;
       }
       renderList();
 
@@ -131,6 +163,9 @@
         role(node, 'sub').textContent = sub;
         avatar(role(node, 'avatar'), name);
         document.title = name + ' - Tor-Mail';
+        var rw = role(node, 'rosterwarn'), odd = T.unexpectedMembers(c);
+        rw.hidden = !odd.length;
+        if (odd.length) { rw.textContent = 'Warning: ' + odd.join(', ') + (odd.length > 1 ? ' are' : ' is') + ' in this group, but no group admin signed them in. The service may have added ' + (odd.length > 1 ? 'them' : 'this account') + ' without an admin asking. Do not send anything sensitive until an admin confirms.'; }
         var keep = timerSel.value, cap = c.ttl_seconds || Infinity;            // a message can only be shorter than the chat timer
         clear(timerSel);
         T.TTL_LABELS.forEach(function (o) {
@@ -345,7 +380,7 @@
         ev.preventDefault();
         if (state.busy) { return; }
         var text = ta.value, editing = state.editing, reply = state.reply, files = state.files.slice();
-        state.busy = true; sendBtn.disabled = true; say(files.length ? 'Encrypting and uploading...' : '');
+        state.busy = true; sendBtn.disabled = true; say(files.length ? 'Encrypting and uploading...' : 'Sending...');
         withKeyConfirm(role(node, 'keynote'), function (accept) {
           return editing ? T.edit(id, editing.id, text, { acceptKeyChange: accept })
             : T.sendText(id, text, { reply: reply && reply.id, files: files, ttl: Number(timerSel.value) || null, acceptKeyChange: accept });
@@ -429,6 +464,12 @@
         T.TTL_LABELS.forEach(function (o) { var op = el('option', '', o[1]); op.value = String(o[0]); sel.appendChild(op); });
         sel.value = String(c.ttl_seconds || 0); sel.disabled = isGroup && !admin;
         sel.addEventListener('change', function () { T.setTtl(id, Number(sel.value)).then(function () { say(Number(sel.value) ? 'New messages will disappear after ' + T.ttlLabel(Number(sel.value)) + '.' : 'Disappearing messages are off.'); }).catch(fail); });
+        [['pin', 'pinned', 'Pin', 'Unpin'], ['mute', 'muted', 'Mute', 'Unmute'], ['archivechat', 'archived', 'Archive', 'Unarchive']].forEach(function (d) {
+          var btn = role(p, d[0]);
+          function paint() { var on = T.flag(id, d[1]); btn.setAttribute('aria-pressed', String(on)); btn.textContent = on ? d[3] : d[2]; }
+          paint();
+          btn.addEventListener('click', function () { T.setFlag(id, d[1], !T.flag(id, d[1])); paint(); say(btn.textContent === d[3] ? 'Chat ' + d[1] + '.' : 'Chat no longer ' + d[1] + '.'); });
+        });
         var hide = role(p, 'hide'), leave = role(p, 'leave');
         hide.hidden = isGroup; leave.hidden = !isGroup;
         hide.addEventListener('click', function () { T.hide(id).then(function () { h.navigate('/chats'); }).catch(fail); });

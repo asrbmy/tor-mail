@@ -54,6 +54,7 @@ services:
       TORMAIL_ALLOW_SERVER_KEY_BACKUP: ${TORMAIL_ALLOW_SERVER_KEY_BACKUP:-false}      # keep false unless you accept the risk
     volumes:
       - appsock:/run/tormail        # the app's Unix socket; the directory is owned by uid 10001, gid 10002, mode 0750
+      - ${TORMAIL_STATUS_DIR:-./status}:/var/lib/tormail-status:ro   # backup.json / release.json written by host scripts; read-only here
     tmpfs:
       - /tmp
     networks: [backend]

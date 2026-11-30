@@ -1,0 +1,9 @@
+[Unit]
+Description=Tor-Mail restore test into a scratch database (run on a SEPARATE host or server where possible)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tormail/restore-test.env
+ExecStart=/opt/tor-mail/scripts/verify_restore.sh
+PrivateTmp=true
+NoNewPrivileges=true

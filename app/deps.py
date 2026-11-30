@@ -44,7 +44,7 @@ def authenticate(request: Request, db: Session) -> AuthContext:
         raise HTTPException(status_code=401, detail="Not authenticated")
     session = auth_service.resolve_session(db, settings, token)
     user = db.get(User, session.user_id) if session else None
-    if session is None or user is None:
+    if session is None or user is None or user.suspended_at is not None:
         raise HTTPException(status_code=401, detail="Not authenticated")
     return AuthContext(user, session, token, auth_service.csrf_token(request.app.state.secret, session))
 
@@ -54,6 +54,21 @@ def current_auth(request: Request, db: Session = Depends(get_db)) -> AuthContext
 
 
 def require_csrf(request: Request, auth: AuthContext = Depends(current_auth)) -> AuthContext:
+    sent = request.headers.get("x-csrf-token", "")
+    if not hmac.compare_digest(sent.encode(), auth.csrf.encode()):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
+    return auth
+
+
+def require_admin(auth: AuthContext = Depends(current_auth)) -> AuthContext:
+    """Operator access. The role is a database flag that only the server's command line can set. It grants the admin API
+    and nothing else: chat and mail endpoints still check membership and ownership exactly as for anyone else."""
+    if not auth.user.is_admin:
+        raise HTTPException(status_code=404, detail="Not found")        # 404 so the existence of the admin area is not advertised
+    return auth
+
+
+def require_admin_csrf(request: Request, auth: AuthContext = Depends(require_admin)) -> AuthContext:
     sent = request.headers.get("x-csrf-token", "")
     if not hmac.compare_digest(sent.encode(), auth.csrf.encode()):
         raise HTTPException(status_code=403, detail="Invalid CSRF token")

@@ -33,6 +33,7 @@ class SendIn(Strict):
     members_version: int = Field(ge=0)
     blob_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
     ttl_seconds: int | None = Field(default=None, gt=0)        # timer for this message only (never longer than the chat's)
+    client_id: uuid.UUID | None = None                         # chosen by the sender; a retried request is stored once
 
 
 class ReadIn(Strict):
@@ -143,7 +144,7 @@ async def updates(request: Request, after: str | None = Query(None, max_length=4
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
     try:
-        while loop.time() < deadline:
+        while loop.time() < deadline and not st.shutting_down:
             try:
                 await asyncio.wait_for(ev.wait(), min(POLL_RECHECK_SECONDS, max(0.1, deadline - loop.time())))
             except asyncio.TimeoutError:
@@ -183,7 +184,8 @@ def messages(chat_id: uuid.UUID, after_seq: int | None = Query(None, ge=0), befo
 @router.post("/{chat_id}/messages", status_code=201)
 def send(chat_id: uuid.UUID, body: SendIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
     try:
-        item = svc.send_message(db, request.app.state.settings, auth.user, chat_id, body.ciphertext, body.members_version, body.blob_ids, ttl=body.ttl_seconds)
+        item = svc.send_message(db, request.app.state.settings, auth.user, chat_id, body.ciphertext, body.members_version, body.blob_ids, ttl=body.ttl_seconds,
+                               client_id=str(body.client_id) if body.client_id else None)
     except svc.ChatError as e:
         raise _fail(e) from None
     _notify(request, _member_ids(db, chat_id))

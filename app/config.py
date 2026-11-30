@@ -22,6 +22,11 @@ class Settings(BaseSettings):
 
     env: Literal["development", "test", "production"] = "development"
     database_url: str = "sqlite:///./dev.db"
+    db_pool_size: int = Field(default=10, ge=1, le=100)
+    db_max_overflow: int = Field(default=10, ge=0, le=100)
+    db_pool_timeout_seconds: int = Field(default=10, ge=1, le=120)       # wait for a free connection, then answer 503
+    db_statement_timeout_ms: int = Field(default=15000, ge=100)          # PostgreSQL: a runaway query is cancelled
+    db_connect_timeout_seconds: int = Field(default=5, ge=1, le=60)
 
     # Secret used to sign short-lived tokens (PoW challenges, CSRF). No default in prod.
     secret_key: str = ""
@@ -66,6 +71,9 @@ class Settings(BaseSettings):
     # Lets users store a passphrase-encrypted copy of their private key on the server. Off by default: anyone with the
     # database could then guess passphrases offline. Turn on only if you accept that for your users.
     allow_server_key_backup: bool = False
+
+    # Directory (mounted read-only) where the host-side backup and update scripts write small JSON status files.
+    status_dir: str = "/var/lib/tormail-status"
 
     # Shown on the privacy page. Plain text; set it to how users can reach the operator.
     operator_contact: str = Field(default="", max_length=300)

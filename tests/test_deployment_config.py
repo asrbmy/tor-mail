@@ -214,3 +214,16 @@ def test_settings_documented_for_operators_reach_the_app_container():
     for name in ("TORMAIL_OPERATOR_CONTACT", "TORMAIL_ALLOW_SERVER_KEY_BACKUP"):
         assert name in env, f"{name} is documented but never reaches the app container"
     assert str(env["TORMAIL_ALLOW_SERVER_KEY_BACKUP"]).endswith(":-false}"), "server key backup must default to off"
+
+
+def test_host_scripts_parse_and_status_mount_is_read_only():
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for name in ("backup.sh", "restore.sh", "verify_restore.sh", "update.sh", "check_exposure.sh"):
+        assert subprocess.run(["bash", "-n", str(root / "scripts" / name)]).returncode == 0, name
+    mounts = [v for v in SERVICES["app"]["volumes"] if "tormail-status" in v]
+    assert len(mounts) == 1 and mounts[0].endswith(":ro")                    # the app can read status files but never write them
+    for unit in (root / "deploy" / "systemd").glob("*.service"):
+        text = unit.read_text()
+        assert "ExecStart=" in text and "password" not in text.lower()

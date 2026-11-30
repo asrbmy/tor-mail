@@ -9,7 +9,7 @@ pytestmark = pytest.mark.e2e
 
 LOGIN_PW = "login password 12345"
 PASS = {"alice": "alice key passphrase one", "bobby": "bobby key passphrase two", "mallory": "mallory key passphrase 3",
-        "carol": "carol key passphrase four"}
+        "carol": "carol key passphrase four", "dave": "dave key passphrase five"}
 
 
 def wait(page, expr, timeout=30000):

@@ -68,32 +68,53 @@
 
 <template id="v-mailbox"><section>
   <h1 tabindex="-1" data-role="title"></h1>
+  <p class="hint" data-role="closed">Messages are exchanged only between Tor-Mail accounts. This is not connected to Gmail, Outlook or any other email provider.</p>
   <div data-role="unlock"></div>
   <form data-role="searchform" role="search">
     <label for="search">Search</label>
     <input id="search" type="search" autocomplete="off" aria-describedby="search-hint">
-    <p id="search-hint" class="hint">Searches sender, subject and text of the messages loaded below, in your browser. The server cannot search encrypted mail.</p>
+    <p id="search-hint" class="hint">Searches sender, subject and text of the messages loaded below, in your browser. The server cannot search encrypted mail, so older messages are found only after you load them.</p>
   </form>
+  <div class="bulkbar" role="toolbar" aria-label="Actions for selected messages" data-role="bulkbar" hidden>
+    <label class="check selall"><input type="checkbox" data-role="selall"><span>Select all</span></label>
+    <span class="selcount" data-role="selcount" aria-live="polite"></span>
+    <button type="button" class="secondary small" data-bulk="read">Mark read</button>
+    <button type="button" class="secondary small" data-bulk="unread">Mark unread</button>
+    <button type="button" class="secondary small" data-bulk="star">Star</button>
+    <button type="button" class="secondary small" data-bulk="unstar">Unstar</button>
+    <button type="button" class="secondary small" data-bulk="archive">Archive</button>
+    <button type="button" class="secondary small" data-bulk="unarchive">Move to inbox</button>
+    <button type="button" class="secondary small" data-bulk="restore">Restore</button>
+    <button type="button" class="danger small" data-bulk="delete">Delete</button>
+  </div>
+  <label class="check unreadonly" data-role="unreadwrap"><input type="checkbox" data-role="unreadonly"><span>Show unread only</span></label>
   <p data-role="count" aria-live="polite"></p>
   <ul class="msglist" data-role="list"></ul>
-  <p data-role="empty" hidden>No messages here.</p>
+  <p data-role="empty" class="empty" hidden>No messages here.</p>
   <button type="button" data-role="more" class="secondary" hidden>Load older messages</button>
 </section></template>
 
 <template id="t-msgitem"><li class="msg">
-  <div class="msg-main">
-    <a class="msg-link" href="#" data-link><span data-role="subject"></span></a>
-    <span class="badge" data-role="unread" hidden>Unread</span>
+  <input type="checkbox" class="msg-sel" data-role="sel" aria-label="Select this message">
+  <button type="button" class="star-btn" data-act="star" aria-pressed="false" aria-label="Star"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button>
+  <div class="msg-body">
+    <div class="msg-main">
+      <a class="msg-link" href="#" data-link><span data-role="subject"></span></a>
+      <span class="badge" data-role="unread" hidden>Unread</span>
+    </div>
+    <p class="msg-meta" data-role="meta"></p>
+    <p class="msg-actions">
+      <button type="button" class="secondary small" data-act="readtoggle" hidden>Mark unread</button>
+      <button type="button" class="secondary small" data-act="archive" hidden>Archive</button>
+      <button type="button" class="secondary small" data-act="restore" hidden>Restore</button>
+      <button type="button" class="danger small" data-act="delete">Delete</button>
+    </p>
   </div>
-  <p class="msg-meta" data-role="meta"></p>
-  <p class="msg-actions">
-    <button type="button" class="secondary small" data-act="restore" hidden>Restore</button>
-    <button type="button" class="danger small" data-act="delete">Delete</button>
-  </p>
 </li></template>
 
 <template id="v-compose"><section>
   <h1 tabindex="-1">New message</h1>
+  <p class="hint">Messages are exchanged only between Tor-Mail accounts. You cannot send to Gmail, Outlook or other email addresses.</p>
   <div data-role="unlock"></div>
   <p class="notice warn" data-role="nokey" hidden>You have not set up an encryption key yet. <a href="/keys" data-link>Create one</a> before sending.</p>
   <form data-role="form" novalidate>
@@ -146,15 +167,16 @@
 
 <template id="v-settings"><section>
   <h1 tabindex="-1">Settings</h1>
+  <div class="tabs" role="tablist" aria-label="Settings categories" data-role="tabs"></div>
 
-  <section aria-labelledby="h-account">
+  <section aria-labelledby="h-account" data-cat="general">
     <h2 id="h-account">Your address</h2>
     <p><code data-role="address"></code></p>
     <p class="hint">An application-level address: it works only between users of this service, not with ordinary email providers.</p>
     <p>Your <a href="/keys" data-link>encryption keys</a> are managed separately.</p>
   </section>
 
-  <section aria-labelledby="h-password">
+  <section aria-labelledby="h-password" data-cat="security">
     <h2 id="h-password">Change login password</h2>
     <form data-role="pwform" novalidate>
       <label for="pw-current">Current password</label>
@@ -168,26 +190,26 @@
     <p class="hint">Changing your login password signs out your other sessions. It does not change your encryption key passphrase.</p>
   </section>
 
-  <section aria-labelledby="h-sessions">
+  <section aria-labelledby="h-sessions" data-cat="security">
     <h2 id="h-sessions">Active sessions</h2>
     <ul class="sessions" data-role="sessions"></ul>
     <button type="button" class="secondary" data-role="logout-all">Sign out everywhere</button>
   </section>
 
-  <section aria-labelledby="h-key">
+  <section aria-labelledby="h-key" data-cat="security">
     <h2 id="h-key">Key lock</h2>
     <p data-role="lockstate"></p>
     <p class="hint">Your key also locks by itself after 15 minutes without activity.</p>
     <button type="button" class="secondary" data-role="lock">Lock key now</button>
   </section>
 
-  <section aria-labelledby="h-chatpriv">
+  <section aria-labelledby="h-chatpriv" data-cat="privacy">
     <h2 id="h-chatpriv">Chat privacy</h2>
     <label class="check"><input type="checkbox" data-role="receipts"> Let others see when I have read their chat messages</label>
     <p class="hint">Off: people you chat with cannot tell whether you read their messages. Sending a message still shows that you were active, and this setting is kept in this browser only.</p>
   </section>
 
-  <section aria-labelledby="h-delete">
+  <section aria-labelledby="h-delete" data-cat="account">
     <h2 id="h-delete">Delete account</h2>
     <p>Deleting your account removes your login, your public key and your mailbox. Messages you already sent <strong>stay in the recipients' mailboxes</strong>
       (the service cannot reach into other people's mail), but they no longer name you as the sender. This cannot be undone.</p>
@@ -198,6 +220,37 @@
       <label class="check"><input id="del-ack" type="checkbox" required> I understand this cannot be undone.</label>
       <button type="submit" class="danger">Delete my account</button>
     </form>
+  </section>
+
+  <section aria-labelledby="h-appearance" data-cat="appearance">
+    <h2 id="h-appearance">Theme</h2>
+    <fieldset class="choice"><legend class="visually-hidden">Theme</legend>
+      <label class="check"><input type="radio" name="theme" value="system" data-role="theme-system"><span>Same as my device</span></label>
+      <label class="check"><input type="radio" name="theme" value="light" data-role="theme-light"><span>Light</span></label>
+      <label class="check"><input type="radio" name="theme" value="dark" data-role="theme-dark"><span>Dark</span></label>
+    </fieldset>
+    <p class="hint">Saved in this browser only. Tor Browser reports a light device theme to every site, so choose Dark here if you want it.</p>
+    <label class="check"><input type="checkbox" data-role="compact"><span>Compact sidebar (icons only, on wide screens)</span></label>
+  </section>
+
+  <section aria-labelledby="h-privmeta" data-cat="privacy">
+    <h2 id="h-privmeta">What the service can see</h2>
+    <p>Message text, subjects, group names, file names and attachments are encrypted in your browser. The service still sees who talks to whom, when, message sizes, chat membership and read positions (if you turn receipts on). It does not store IP addresses.</p>
+    <p class="hint">Disappearing messages are set per chat (the clock button inside a chat) and per message. They are best-effort: recipients can still copy or screenshot.</p>
+    <p><a class="button secondary" href="/privacy" data-link>Read the privacy page</a></p>
+  </section>
+
+  <section aria-labelledby="h-enc" data-cat="encryption">
+    <h2 id="h-enc">Encryption</h2>
+    <p>Your keys are created and kept in this browser. The service stores only your public key and the encrypted messages. Mail and chats are signed and encrypted with OpenPGP.</p>
+    <p><strong>Honest limits:</strong> the service delivers the JavaScript that does the encryption, so a dishonest operator could change it. There is no forward secrecy. Compare fingerprints with your contacts through another channel.</p>
+    <p><a class="button" href="/keys" data-link>Manage keys and fingerprint</a></p>
+  </section>
+
+  <section aria-labelledby="h-about" data-cat="about">
+    <h2 id="h-about">About Tor-Mail</h2>
+    <p>A private messaging service for people on the same Tor-Mail server. It is a closed system: messages are not sent to Gmail, Outlook or any other email provider.</p>
+    <p class="hint">No independent security audit has been done. Read <code>PRODUCTION_READINESS.md</code> and <code>THREAT_MODEL.md</code> in the project before relying on it.</p>
   </section>
 </section></template>
 
@@ -354,21 +407,33 @@
 <template id="v-chats"><section class="chats" data-mode="list">
   <aside class="chat-side" aria-label="Your chats">
     <div class="chat-side-head">
-      <h1 tabindex="-1">Chats</h1>
+      <h1 tabindex="-1">Messages</h1>
       <a class="button small" href="/chats/new" data-link>New chat</a>
     </div>
     <div data-role="unlock"></div>
+    <div class="chat-search"><label for="chat-search" class="visually-hidden">Search your chats</label>
+      <input id="chat-search" type="search" placeholder="Search chats" autocomplete="off" data-role="search"></div>
+    <div class="seg" role="group" aria-label="Show">
+      <button type="button" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" data-filter="direct" aria-pressed="false">Direct</button>
+      <button type="button" data-filter="group" aria-pressed="false">Groups</button>
+      <button type="button" data-filter="archived" aria-pressed="false">Archived</button>
+    </div>
+    <p class="recent-label" data-role="recentlabel" hidden>Recent</p>
+    <ul class="recent" data-role="recent" aria-label="Recent chats" hidden></ul>
     <p class="hint" data-role="empty" hidden>No chats yet. Use <strong>New chat</strong> to start one with another user.</p>
     <ul class="chatlist" data-role="list"></ul>
   </aside>
   <div class="chat-main" data-role="main"></div>
 </section></template>
 
+<template id="t-recent"><li><a href="#" data-link><span class="avatar" aria-hidden="true" data-role="avatar"></span><span class="recent-name" data-role="name"></span></a></li></template>
+
 <template id="t-chatrow"><li>
   <a class="chatrow" href="#" data-link>
     <span class="avatar" aria-hidden="true" data-role="avatar"></span>
     <span class="chatrow-body">
-      <span class="chatrow-top"><strong data-role="name"></strong><time data-role="time"></time></span>
+      <span class="chatrow-top"><strong data-role="name"></strong><span class="marks" data-role="marks"></span><time data-role="time"></time></span>
       <span class="chatrow-bottom"><span class="chatrow-preview" data-role="preview"></span><span class="badge" data-role="unread" hidden></span></span>
     </span>
   </a>
@@ -391,6 +456,7 @@
   </header>
   <div data-role="unlock"></div>
   <div class="notice warn" data-role="membernote" hidden></div>
+  <div class="notice warn" data-role="rosterwarn" role="alert" hidden></div>
   <div class="notice warn" data-role="keynote" hidden>
     <p data-role="keynote-text"></p>
     <button type="button" data-role="keynote-yes">Send anyway</button>
@@ -407,13 +473,13 @@
     <ul class="attachbar" data-role="attachbar" hidden></ul>
     <p class="hint" data-role="attachnote" hidden></p>
     <div class="composer-row">
-      <button type="button" class="secondary icon" data-role="attach" aria-label="Attach files">Attach</button>
+      <button type="button" class="secondary icon" data-role="attach" aria-label="Attach files"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></button>
       <input type="file" multiple data-role="file" class="visually-hidden" tabindex="-1" aria-hidden="true">
       <label for="chat-text" class="visually-hidden">Message</label>
       <label for="chat-timer" class="visually-hidden">Timer for this message</label>
       <select id="chat-timer" class="timer-select" data-role="msgtimer" title="Timer for this message"></select>
       <textarea id="chat-text" rows="1" maxlength="8000" placeholder="Write a message" autocomplete="off" data-role="text"></textarea>
-      <button type="submit" data-role="send">Send</button>
+      <button type="submit" data-role="send" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg></button>
     </div>
   </form>
 </div></template>
@@ -458,6 +524,12 @@
   <select id="ttl-select" data-role="ttl"></select>
   <p class="hint">New messages are deleted from the server after this time and hidden from everyone's screen. It cannot stop someone from copying or photographing a message, or a modified server from keeping it.</p>
   <h3>This chat</h3>
+  <p class="hint">Pin, mute and archive are kept in this browser only. The service is not told about them.</p>
+  <p class="inline-actions">
+    <button type="button" class="secondary small" data-role="pin" aria-pressed="false">Pin</button>
+    <button type="button" class="secondary small" data-role="mute" aria-pressed="false">Mute</button>
+    <button type="button" class="secondary small" data-role="archivechat" aria-pressed="false">Archive</button>
+  </p>
   <button type="button" class="secondary" data-role="hide" hidden>Clear and hide this chat for me</button>
   <button type="button" class="danger" data-role="leave" hidden>Leave group</button>
 </div></template>
@@ -486,4 +558,16 @@
     <button type="button" class="secondary" data-role="keynote-no">Cancel</button>
   </div>
   <p class="hint">Everyone must have created an encryption key first.</p>
+</section></template>
+
+<template id="v-admin"><section class="admin">
+  <h1 tabindex="-1">Operator</h1>
+  <p class="hint">This page shows how the service is running and lets you manage accounts. It cannot show anyone's messages, files, keys or contact lists, and the server has no way to produce them: it only ever stores encrypted data.</p>
+  <div class="card"><h2>Service</h2><div data-role="overview"></div>
+    <p><button type="button" class="button small" data-role="reload">Refresh</button>
+    <button type="button" class="button small" data-role="regtoggle"></button></p></div>
+  <div class="card"><h2>Accounts</h2>
+    <form data-role="userform" class="inline"><label for="admin-q">Username starts with</label> <input id="admin-q" type="search" maxlength="32" autocomplete="off"> <button class="button small">Search</button></form>
+    <ul class="plain" data-role="users"></ul><p><button type="button" class="button small" data-role="more" hidden>More</button></p></div>
+  <div class="card"><h2>Security events</h2><p class="hint">Counts and categories only. No usernames, no addresses, no message data.</p><ul class="plain" data-role="events"></ul></div>
 </section></template>

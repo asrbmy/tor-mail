@@ -15,6 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
+from sqlalchemy import false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow
@@ -65,5 +66,7 @@ class MessageRecipient(Base):
     )
     folder_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("folders.id", ondelete="CASCADE"), nullable=False)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    starred: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)   # inbox rows only; hidden from Inbox, shown in Archive
     delivered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

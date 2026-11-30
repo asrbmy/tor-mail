@@ -272,3 +272,57 @@ def test_sent_mail_storage_quota_per_account(app, trio):
     send(trio["alice"], "bobby", "q")                                                       # exactly at the limit is fine
     send(trio["alice"], "bobby", "q", code=422)
     send(trio["bobby"], "alice", "q")                                                       # another account is unaffected
+
+
+# ---- star / archive / views -----------------------------------------------------------------------------
+
+
+def ids(who, folder):
+    return [m["id"] for m in who[0].get(f"/api/mailbox/{folder}").json()["items"]]
+
+
+def flags(who, mid, **body):
+    c, h = who
+    return c.post(f"/api/mailbox/inbox/{mid}/flags", headers=h, json=body)
+
+
+def test_star_and_archive_move_messages_between_views(trio):
+    send(trio["alice"], "bobby", "one"); send(trio["alice"], "bobby", "two")
+    bob = trio["bobby"]
+    first, second = ids(bob, "inbox")
+    assert flags(bob, first, starred=True).status_code == 204
+    assert flags(bob, second, archived=True).status_code == 204
+    assert ids(bob, "inbox") == [first] and ids(bob, "archive") == [second] and ids(bob, "starred") == [first]
+    item = bob[0].get(f"/api/mailbox/inbox/{first}").json()
+    assert item["starred"] is True and item["archived"] is False
+    # an archived message can also be starred, and shows in both views
+    assert flags(bob, second, starred=True).status_code == 204
+    assert set(ids(bob, "starred")) == {first, second}
+    assert flags(bob, second, archived=False, starred=False).status_code == 204
+    assert set(ids(bob, "inbox")) == {first, second} and ids(bob, "archive") == []
+
+
+def test_archived_mail_does_not_count_as_unread_and_trash_clears_archive(trio):
+    send(trio["alice"], "bobby", "one")
+    bob = trio["bobby"]
+    mid = ids(bob, "inbox")[0]
+    assert bob[0].get("/api/summary").json() == {"inbox_unread": 1}
+    flags(bob, mid, archived=True)
+    assert bob[0].get("/api/summary").json() == {"inbox_unread": 0}
+    assert bob[0].get("/api/mailbox/archive").json()["unread"] == 0
+    assert bob[0].delete(f"/api/mailbox/archive/{mid}", headers=bob[1]).json()["result"] == "trashed"
+    assert ids(bob, "trash") == [mid] and ids(bob, "archive") == []
+    assert bob[0].post(f"/api/mailbox/trash/{mid}/restore", headers=bob[1]).status_code == 204
+    assert ids(bob, "inbox") == [mid]                                           # restored to the inbox, not the archive
+
+
+def test_flags_are_private_and_need_csrf_and_valid_input(trio):
+    send(trio["alice"], "bobby", "one")
+    mid = ids(trio["bobby"], "inbox")[0]
+    assert flags(trio["mallory"], mid, starred=True).status_code == 404         # someone else's message looks missing
+    assert flags(trio["alice"], mid, starred=True).status_code == 404           # even the sender has no inbox row
+    assert trio["bobby"][0].post(f"/api/mailbox/inbox/{mid}/flags", json={"starred": True}).status_code == 403
+    assert flags(trio["bobby"], mid, starred="maybe").status_code == 422
+    assert flags(trio["bobby"], mid, other=True).status_code == 422
+    assert ids(trio["mallory"], "starred") == [] and ids(trio["alice"], "archive") == []
+    assert trio["bobby"][0].get("/api/summary").status_code == 200

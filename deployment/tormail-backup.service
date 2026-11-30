@@ -1,0 +1,13 @@
+[Unit]
+Description=Tor-Mail encrypted database backup
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tormail/backup.env
+# Example BACKUP_CMD in backup.env:  docker compose -f /opt/tor-mail/docker-compose.yml exec -T db pg_dump -U tormail -Fc tormail
+ExecStart=/opt/tor-mail/scripts/backup.sh
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/tormail /opt/tor-mail/status
+NoNewPrivileges=true

@@ -124,3 +124,26 @@ What would improve this, and has **not** been built: reproducible builds with in
 delivered JavaScript, a browser extension or native client that pins the code, key transparency logs, and mandatory
 out-of-band fingerprint verification for groups.
 
+
+## 10. Attacker classes (production assessment)
+
+"Tested" means an automated test in this repository exercises it; "design" means it follows from the architecture but no test proves it; "not covered" means we do not defend against it.
+
+| Attacker | What they get | What they do **not** get | Evidence |
+|---|---|---|---|
+| **Passive network observer** (ISP, Tor exit not involved because onion service) | That the user talks to Tor; traffic volume/timing patterns | Content, who the user talks to (Tor + onion), the server's location | design (Tor); not tested here |
+| **Active network attacker** | Can drop/delay traffic | Content; cannot inject (Tor onion authenticates the service key) | design |
+| **Unauthorized / other registered user** | Own data only; public keys of others (public by design); existence of usernames | Anyone else's chats, mail, blobs, sessions | tested: `test_chat.py` isolation tests, `test_route_sweep.py`, `test_admin.py` |
+| **Removed group member** | Everything they already received; the group's ciphertext if they somehow obtained it | Any message sent after removal: it is encrypted to the remaining members' keys only | tested: e2e `test_removed_member_cannot_decrypt_later_messages_even_with_the_stored_ciphertext` (real OpenPGP; a current member decrypts the same ciphertext, the removed one cannot). **They keep old messages**; no forward secrecy |
+| **Operator/admin (honest, using the dashboard or CLI)** | Counts, health, account list (names, created/last-login, suspended), security-event categories | Messages, subjects, files, keys, contact lists, membership of chats: no endpoint returns them | tested: `test_admin.py` (admin gets 404 on others' chats/blobs/mail; no admin response contains content or key fields) |
+| **Database-only attacker or stolen backup** | Usernames, Argon2id hashes, public keys, chat membership, sizes and timestamps | Plaintext or private keys: not stored; backups are additionally age-encrypted | tested: `test_zero_access.py` (every text/binary column classified; non-OpenPGP content rejected), `test_backup_restore.py`, e2e `test_server_never_sees_chat_plaintext`. Password hashes are offline-crackable if the password is weak |
+| **Log reader** | Event names and counters | Content, usernames, passwords, IPs, ciphertext, exception messages | tested: `test_zero_access.py::test_logs_never_contain...`, `test_auth.py::test_logs_contain_no_secrets` |
+| **Malicious server operator who modifies the code** | Everything, eventually: can serve JavaScript that steals keys/passphrases or reads plaintext | — | **not covered.** Browser E2EE trusts the code the server delivers. Mitigations only partial: the signed updater, `/.well-known/assets.json` hashes that auditors can compare, and users running their own instance |
+| **Malicious server that does not change the code** | Metadata; can withhold or reorder messages; can try to add a member | Plaintext; cannot forge a signed message; cannot add a member silently | tested: replayed edit ignored (e2e); server-added group member produces a warning in every other member's browser (e2e `test_member_slipped_in_by_the_server...`, mutation-checked). Limits: a *removed* member re-added using an old roster is not flagged; 1:1 key substitution is caught only by key pinning + fingerprint comparison |
+| **Compromised user device / malware / shoulder surfer** | Everything that user can read | — | **not covered** (the 15-minute idle lock limits only unattended access) |
+| **Compromised update channel / maintainer account** | Can ship malicious code to every operator | — | partially mitigated: signed tags required by `scripts/update.sh`; the signature check against real SSH-signed tags has not been exercised on a real host |
+| **Traffic-analysis / global adversary** | Timing correlation | — | **not covered** (Tor's own limits) |
+| **Denial of service** | Can exhaust capacity | — | partial: rate limits, body caps, bounded pool, load shedding with 503. Measured ceiling in `docs/LOAD_TEST.md` is low |
+
+### Metadata the operator can see (complete list)
+Account names; registration and last-login times; which accounts share a chat and each member's role; chat creation and last-activity times; per-message sender, send time, size and sequence number; per-chat read positions (so who read up to where); disappearing-message timers; attachment sizes and upload times; public keys and fingerprints; mail recipients' usernames, send times and sizes (subjects and bodies are ciphertext). Not stored: IP addresses, User-Agents, message text, group titles, file names or types (inside the encrypted payload).

@@ -12,7 +12,7 @@ from app.routes.auth import Strict
 from app.services import mailbox as svc
 
 router = APIRouter(prefix="/api", tags=["mailbox"])
-Folder = Literal["inbox", "sent", "trash"]
+Folder = Literal["inbox", "sent", "trash", "archive", "starred"]
 
 
 class SendIn(Strict):
@@ -22,6 +22,11 @@ class SendIn(Strict):
 
 class ReadIn(Strict):
     is_read: bool
+
+
+class FlagsIn(Strict):
+    starred: bool | None = None
+    archived: bool | None = None
 
 
 def _nf() -> HTTPException:
@@ -77,6 +82,21 @@ def set_read(message_id: uuid.UUID, body: ReadIn, auth: AuthContext = Depends(re
     except svc.NotFound:
         raise _nf() from None
     return Response(status_code=204)
+
+
+@router.post("/mailbox/inbox/{message_id}/flags", status_code=204)
+def set_flags(message_id: uuid.UUID, body: FlagsIn, auth: AuthContext = Depends(require_csrf),
+              db: Session = Depends(get_db)) -> Response:
+    try:
+        svc.set_flags(db, auth.user, message_id, body.starred, body.archived)
+    except svc.NotFound:
+        raise _nf() from None
+    return Response(status_code=204)
+
+
+@router.get("/summary")
+def summary(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    return svc.summary(db, auth.user)
 
 
 @router.post("/mailbox/trash/{message_id}/restore", status_code=204)

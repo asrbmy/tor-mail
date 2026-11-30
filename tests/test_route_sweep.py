@@ -47,8 +47,22 @@ def test_every_state_changing_route_requires_csrf(app, client):
         if method in SAFE or (method, path) in PUBLIC or path == "/api/auth/logout-all":
             continue
         r = _call(client, method, path)
-        assert r.status_code == 403, f"{method.upper()} {path} answered {r.status_code} without a CSRF token"
+        want = 404 if path.startswith("/api/admin") else 403          # the admin area does not exist for ordinary accounts
+        assert r.status_code == want, f"{method.upper()} {path} answered {r.status_code} without a CSRF token"
     assert client.post("/api/auth/logout-all", json={}).status_code == 403
+
+
+def test_admin_routes_need_the_role_and_csrf(app, client):
+    from app.services import admin as admin_svc
+    assert register(client, "alice").status_code == 201
+    for method, path in _operations(app):
+        if path.startswith("/api/admin"):
+            assert _call(client, method, path).status_code == 404, f"{method.upper()} {path} is visible to an ordinary account"
+    with app.state.session_factory() as db:
+        admin_svc.set_admin(db, "alice", True)
+    for method, path in _operations(app):
+        if path.startswith("/api/admin") and method != "get":
+            assert _call(client, method, path).status_code == 403, f"{method.upper()} {path} works without a CSRF token"
 
 
 def test_get_routes_never_change_state(app):

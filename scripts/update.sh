@@ -35,6 +35,7 @@ SIGNING_FORMAT="${SIGNING_FORMAT:-openpgp}"       # openpgp | ssh
 ALLOWED_SIGNERS="${ALLOWED_SIGNERS:-/etc/tormail/allowed_signers}"   # ssh format only
 export GNUPGHOME="${GNUPGHOME:-/etc/tormail/gnupg}"                   # openpgp format: keyring holding ONLY release keys
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/tormail}"
+STATUS_DIR="${STATUS_DIR:-}"                      # optional: where to write release.json for the operator page
 BACKUP_KEEP="${BACKUP_KEEP:-7}"
 AGE_RECIPIENT="${AGE_RECIPIENT:-}"                # age public key that encrypts the backups
 SKIP_BACKUP="${SKIP_BACKUP:-0}"
@@ -151,12 +152,21 @@ deploy() {   # $1 = commit
   $COMPOSE up -d --remove-orphans
 }
 
+write_release_status() {   # for the operator page; contains a version name and a time, nothing else
+  [ -n "${STATUS_DIR:-}" ] || return 0
+  mkdir -p "$STATUS_DIR"
+  printf '{"ok": %s, "installed": "%s", "previous": "%s", "at": "%s", "signature_verified": true}\n' "$1" "$TARGET_NAME" "$CURRENT_NAME" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STATUS_DIR/release.json.new" \
+    && mv "$STATUS_DIR/release.json.new" "$STATUS_DIR/release.json"
+}
+
 log update_start "from=$CURRENT_NAME to=$TARGET_NAME"
 if deploy "$TARGET" && wait_healthy; then
   log update_done "installed=$TARGET_NAME"
+  write_release_status true
   exit 0
 fi
 
+write_release_status false
 log update_failed "detail=new_version_did_not_become_healthy action=rolling_back"
 if deploy "$CURRENT" && wait_healthy; then
   log rollback_done "installed=$CURRENT_NAME note=database_migrations_are_not_undone backup=${BACKUP_FILE:-none}"

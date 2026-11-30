@@ -11,23 +11,32 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
-    <a class="brand" href="/" data-link><span class="logo" aria-hidden="true"></span>Tor-Mail</a>
+    <button type="button" id="menu-btn" class="linklike menu-btn" data-auth="in" aria-label="Menu" aria-expanded="false" aria-controls="nav" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <a class="brand" href="/" data-link><span class="logo" aria-hidden="true"></span><span class="nl">Tor-Mail</span></a>
     <nav id="nav" aria-label="Main">
       <ul>
-        <li data-auth="in" hidden><a href="/chats" data-link>Chats <span class="badge" id="chat-badge" hidden></span></a></li>
-        <li data-auth="in" hidden><a href="/inbox" data-link>Inbox</a></li>
-        <li data-auth="in" hidden><a href="/compose" data-link>Compose</a></li>
-        <li data-auth="in" hidden><a href="/sent" data-link>Sent</a></li>
-        <li data-auth="in" hidden><a href="/trash" data-link>Trash</a></li>
-        <li data-auth="in" hidden><a href="/keys" data-link>Keys</a></li>
-        <li data-auth="in" hidden><a href="/settings" data-link>Settings</a></li>
-        <li data-auth="out" hidden><a href="/login" data-link>Sign in</a></li>
-        <li data-auth="out" hidden><a href="/register" data-link>Register</a></li>
-        <li><a href="/privacy" data-link>Privacy</a></li>
+        <li data-auth="in" hidden class="nav-compose"><a href="/compose" data-link class="button compose-btn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></svg><span class="nl">Compose</span></a></li>
+        <li data-auth="in" hidden><a href="/chats" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v11H9l-5 4z"/></svg><span class="nl">Chats</span> <span class="badge" id="chat-badge" hidden></span></a></li>
+        <li data-auth="in" hidden class="nav-label" aria-hidden="true">Mail</li>
+        <li data-auth="in" hidden><a href="/inbox" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 13l3-8h12l3 8v6H3zM3 13h5l1 2h6l1-2h5"/></svg><span class="nl">Inbox</span> <span class="badge" id="inbox-badge" hidden></span></a></li>
+        <li data-auth="in" hidden><a href="/starred" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg><span class="nl">Starred</span></a></li>
+        <li data-auth="in" hidden><a href="/archive" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/></svg><span class="nl">Archive</span></a></li>
+        <li data-auth="in" hidden><a href="/sent" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 3L3 11l7 2 2 7zM10 13l11-10"/></svg><span class="nl">Sent</span></a></li>
+        <li data-auth="in" hidden><a href="/trash" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"/></svg><span class="nl">Trash</span></a></li>
+        <li data-auth="in" hidden class="nav-label" aria-hidden="true">You</li>
+        <li data-auth="in" hidden><a href="/keys" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 10a4 4 0 1 0-3 3.8L11 17h2v2h2v2h3v-3l-4-4"/></svg><span class="nl">Keys</span></a></li>
+        <li data-auth="in" hidden><a href="/settings" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM3 12h3M18 12h3M12 3v3M12 18v3"/></svg><span class="nl">Settings</span></a></li>
+        <li hidden id="nav-admin"><a href="/admin" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span class="nl">Operator</span></a></li>
+        <li data-auth="out" hidden><a href="/login" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 4h9v16h-9M3 12h11M10 8l4 4-4 4"/></svg><span class="nl">Sign in</span></a></li>
+        <li data-auth="out" hidden><a href="/register" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span class="nl">Register</span></a></li>
+        <li><a href="/privacy" data-link><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 11V8a6 6 0 0 1 12 0v3M5 11h14v9H5z"/></svg><span class="nl">Privacy</span></a></li>
+        <li class="nav-tools"><button type="button" id="theme-toggle" class="linklike theme-toggle" aria-pressed="false" aria-label="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+          <button type="button" id="collapse" class="linklike collapse-btn" aria-pressed="false" aria-label="Collapse sidebar" data-auth="in" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 6l-6 6 6 6"/></svg></button></li>
         <li data-auth="in" hidden><button type="button" id="logout" class="linklike">Sign out <span id="who"></span></button></li>
       </ul>
     </nav>
   </header>
+  <div id="scrim" class="scrim" hidden></div>
   <div id="keybar" class="keybar" hidden>
     <span id="keystate"></span>
   </div>
@@ -46,6 +55,7 @@
   <script defer src="{{ asset('/static/js/files.js') }}"></script>
   <script defer src="{{ asset('/static/js/chat.js') }}"></script>
   <script defer src="{{ asset('/static/js/chat-ui.js') }}"></script>
+  <script defer src="{{ asset('/static/js/admin-ui.js') }}"></script>
   <script defer src="{{ asset('/static/js/app.js') }}"></script>
 </body>
 </html>

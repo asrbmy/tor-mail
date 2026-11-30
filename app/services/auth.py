@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.models import Folder, Message, MessageRecipient, User, UserSession, utcnow
 from app.models.mail import FOLDER_KINDS
+from app.services import admin as admin_svc
 from app.services import chat as chat_service
 from app.security import policy, pow as powmod, ratelimit
 from app.security.passwords import PasswordService
@@ -23,6 +24,14 @@ TOUCH_INTERVAL = timedelta(seconds=60)
 
 
 class AuthError(Exception):
+    pass
+
+
+class RegistrationClosed(AuthError):
+    pass
+
+
+class Suspended(AuthError):
     pass
 
 
@@ -65,6 +74,8 @@ def register(
     now = now or utcnow()
     username = policy.validate_username(username)
     policy.validate_password(password, username)
+    if not admin_svc.registration_open(db):
+        raise RegistrationClosed
     try:
         cid, expiry = powmod.verify(secret, challenge, nonce, now.replace(tzinfo=timezone.utc).timestamp())
     except powmod.PowError:
@@ -129,7 +140,11 @@ def login(
 ) -> tuple[User, str, UserSession]:
     now = now or utcnow()
     user = verify_user_password(db, settings, secret, pw, username, password, now)
+    if user.suspended_at is not None:               # only said after the password was right, so it reveals nothing to a guesser
+        raise Suspended
     user.last_login_at = now
+    if user.is_admin:
+        admin_svc.record(db, "admin_login", "", now)
     token, session = create_session(db, settings, user, now)
     db.commit()
     log.info("event=login_ok")

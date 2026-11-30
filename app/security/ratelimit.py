@@ -20,15 +20,29 @@ def user_key(secret: bytes, scope: str, username: str) -> str:
     return f"{scope}:" + hmac.new(secret, username.encode(), hashlib.sha256).hexdigest()[:32]
 
 
+def _locked_row(db: Session, key: str, now: datetime) -> tuple[RateLimit, bool]:
+    """The counter row for `key`, locked for update. Creates it if missing; two requests creating it at the same moment
+    both end up with the one row (the loser of the unique-key race re-reads instead of failing).
+    Returns (row, created)."""
+    row = db.scalar(select(RateLimit).where(RateLimit.key == key).with_for_update())
+    if row is not None:
+        return row, False
+    try:
+        with db.begin_nested():
+            row = RateLimit(key=key, window_start=now, count=0)
+            db.add(row)
+            db.flush()
+        return db.scalar(select(RateLimit).where(RateLimit.key == key).with_for_update()), True
+    except IntegrityError:
+        return db.scalar(select(RateLimit).where(RateLimit.key == key).with_for_update()), False
+
+
 def hit(db: Session, key: str, limit: int, window_seconds: int, now: datetime | None = None) -> bool:
     """Fixed-window counter. Returns False once `limit` hits occurred in the current window."""
     now = now or utcnow()
-    row = db.scalar(select(RateLimit).where(RateLimit.key == key).with_for_update())
-    if row is None or now - row.window_start >= timedelta(seconds=window_seconds):
-        if row is None:
-            db.add(RateLimit(key=key, window_start=now, count=1))
-        else:
-            row.window_start, row.count = now, 1
+    row, created = _locked_row(db, key, now)
+    if created or now - row.window_start >= timedelta(seconds=window_seconds):
+        row.window_start, row.count = now, 1
         db.flush()
         return True
     if row.count >= limit:
@@ -65,10 +79,8 @@ def lock_remaining(db: Session, key: str, threshold: int, now: datetime | None =
 
 def record_failure(db: Session, key: str, now: datetime | None = None) -> None:
     now = now or utcnow()
-    row = db.scalar(select(RateLimit).where(RateLimit.key == key).with_for_update())
-    if row is None:
-        db.add(RateLimit(key=key, window_start=now, count=1))
-    elif now - row.window_start > FAILURE_MEMORY:
+    row, created = _locked_row(db, key, now)
+    if created or now - row.window_start > FAILURE_MEMORY:
         row.window_start, row.count = now, 1
     else:
         row.window_start, row.count = now, row.count + 1

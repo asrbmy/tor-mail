@@ -193,6 +193,7 @@ def test_other_file_types_download_and_non_members_cannot_fetch_the_blob(make, t
 def test_read_receipts_can_be_turned_off(make, tmp_path):
     a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
     goto_link(b, "/settings")
+    b.page.click("#tab-privacy")
     b.page.uncheck("[data-role=receipts]")
     start_direct(a, "bobby")
     write(a, "did you see this")
@@ -320,6 +321,7 @@ def test_server_replaying_an_old_edit_does_not_revert_the_text(make, server, tmp
     assert len(rows) == 3
     replay = dict(zip(cols, rows[1]))                                   # the "second" edit, copied to the end
     replay["seq"], replay["id"] = 4, uuid.uuid4().hex if len(str(rows[1][cols.index("id")])) == 32 else str(uuid.uuid4())
+    replay["client_id"] = str(uuid.uuid4())                              # the server controls this column too
     con.execute(f"insert into chat_messages ({','.join(cols)}) values ({','.join('?' * len(cols))})", [replay[c] for c in cols])
     con.execute("update chats set last_seq = 4 where 1=1")
     con.commit()
@@ -332,3 +334,184 @@ def test_server_replaying_an_old_edit_does_not_revert_the_text(make, server, tmp
     import time
     time.sleep(1.5)
     assert "third" in bubble_texts(b) and "second" not in bubble_texts(b)
+
+
+def test_theme_switch_search_and_filters(make, tmp_path):
+    a, b, c = (ready_user(make, tmp_path, n) for n in ("alice", "bobby", "carol"))
+    start_direct(a, "bobby")
+    write(a, "hello bobby")
+    wait(a.page, "document.querySelectorAll('.bubble-text').length === 1", timeout=30000)
+    a.page.click("a[href='/chats/new']")
+    a.page.fill("#nc-title", "Team")
+    a.page.fill("#nc-members", "carol")
+    a.page.click("form[data-role=group] button")
+    wait(a.page, "/^\\/chats\\/[0-9a-f-]{36}$/.test(location.pathname)", timeout=30000)
+    a.page.click("a[href='/chats']")
+    wait(a.page, "document.querySelectorAll('.chatlist .chatrow').length === 2", timeout=30000)
+    names = lambda: a.page.eval_on_selector_all(".chatlist .chatrow strong", "els => els.map(e => e.textContent).sort()")
+    assert names() == ["Team", "bobby"]
+    a.page.click("[data-filter=group]")
+    assert names() == ["Team"] and a.page.get_attribute("[data-filter=group]", "aria-pressed") == "true"
+    a.page.click("[data-filter=direct]")
+    assert names() == ["bobby"]
+    a.page.click("[data-filter=all]")
+    a.page.fill("#chat-search", "bob")
+    assert names() == ["bobby"]
+    a.page.fill("#chat-search", "hello")                              # matches the decrypted preview, searched locally
+    assert names() == ["bobby"]
+    a.page.fill("#chat-search", "zzz")
+    assert names() == []
+    assert len(a.page.query_selector_all(".recent a")) == 2          # the recent row ignores the filter
+    # theme: explicit choice wins over the system setting and is remembered by this browser
+    a.page.fill("#chat-search", "")
+    before = a.page.evaluate("document.documentElement.getAttribute('data-theme')")
+    a.page.click("#theme-toggle")
+    after = a.page.evaluate("document.documentElement.getAttribute('data-theme')")
+    assert after in ("dark", "light") and after != before
+    assert a.page.get_attribute("#theme-toggle", "aria-pressed") == str(after == "dark").lower()
+    bg = a.page.evaluate("getComputedStyle(document.body).backgroundColor")
+    a.page.click("#theme-toggle")
+    assert a.page.evaluate("getComputedStyle(document.body).backgroundColor") != bg
+    a.page.click("#theme-toggle")
+    a.page.reload()
+    assert a.page.evaluate("document.documentElement.getAttribute('data-theme')") == after
+
+
+def test_lost_response_is_retried_without_duplicating_the_message(make, server, tmp_path):
+    """The server stores the message but the response never reaches the browser. The browser retries the same request;
+    exactly one message exists afterwards."""
+    import sqlite3
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    start_direct(a, "bobby")
+    dropped, posts = [], []
+
+    def flaky(route):
+        if route.request.method == "POST":
+            posts.append(1)
+        if route.request.method == "POST" and not dropped:
+            route.fetch()                                   # the server receives and stores it ...
+            dropped.append(1)
+            route.fulfill(status=503, content_type="application/json", body='{"detail":"gateway timeout"}')   # ... but the browser is told it failed
+        else:
+            route.continue_()
+
+    a.page.route("**/api/chats/*/messages", flaky)
+    write(a, "sent once")
+    wait(a.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === 'sent once')", timeout=30000)
+    for _ in range(100):                                       # the retry comes after a short back-off
+        if len(posts) >= 2:
+            break
+        a.page.wait_for_timeout(100)                           # (time.sleep would stop Playwright from running the route handler)
+    assert dropped == [1] and len(posts) >= 2, f"the browser must have retried the request; status text: {a.page.inner_text('#status')[:200] if a.page.query_selector('#status') else ''} {a.page.inner_text('main')[:300]}"
+    a.page.wait_for_timeout(500)
+    open_chat_with(b, "alice")
+    wait(b.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === 'sent once')", timeout=30000)
+    con = sqlite3.connect(server["db"])
+    assert con.execute("select count(*) from chat_messages").fetchone()[0] == 1
+    con.close()
+    assert [t for t in bubble_texts(a) if t == "sent once"] == ["sent once"]
+
+
+def test_removed_member_cannot_decrypt_later_messages_even_with_the_stored_ciphertext(make, server, tmp_path):
+    """Zero-access, group edition: after removal the next message is encrypted to the remaining members only. Even if the
+    server (or a leak) handed carol the stored ciphertext, her still-unlocked key cannot open it."""
+    from tests.e2e.test_browser_e2e import db_rows
+    a, b, c = (ready_user(make, tmp_path, n) for n in ("alice", "bobby", "carol"))
+    goto_link(a, "/chats")
+    a.page.click("a[href='/chats/new']")
+    a.page.fill("#nc-title", "Trio"); a.page.fill("#nc-members", "bobby carol")
+    a.page.click("form[data-role=group] button")
+    wait(a.page, "/^\\/chats\\/[0-9a-f-]{36}$/.test(location.pathname)", timeout=30000)
+    write(a, "while carol is a member")
+    wait(a.page, "document.querySelector('.bubble-text')", timeout=30000)
+    a.page.click("[data-role=infobtn]")
+    wait(a.page, "document.querySelector('button[aria-label=\"Remove carol\"]')")
+    a.page.click("button[aria-label='Remove carol']")
+    wait(c.page, "![...document.querySelectorAll('.chatrow strong')].some(e => e.textContent === 'Trio')", timeout=40000)
+    a.page.click("[data-role=infobtn]")
+    write(a, "after carol left zebra-77")
+    goto_link(b, "/chats")
+    wait(b.page, "document.querySelector('.chatrow')", timeout=30000)
+    b.page.click(".chatrow")
+    wait(b.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent === 'after carol left zebra-77')", timeout=40000)
+    rows = db_rows(server, "select ciphertext from chat_messages order by seq")
+    assert len(rows) >= 2
+    latest = rows[-1][0].decode() if isinstance(rows[-1][0], bytes) else rows[-1][0]
+    assert "zebra-77" not in latest
+    js = "async (armored) => { try { const r = await window.TorMailCrypto.decryptObject({armored, keys: window.TorMail.state.unlocked, senderPublics: []}); return JSON.stringify(r.object); } catch (e) { return 'ERR:' + e.message; } }"
+    assert b.page.evaluate(js, latest).count("zebra-77") == 1                         # control: a current member can open it
+    refused = c.page.evaluate(js, latest)
+    assert refused.startswith("ERR:") and "zebra-77" not in refused
+
+
+def test_member_slipped_in_by_the_server_is_flagged_but_legitimate_changes_are_not(make, server, tmp_path):
+    """The group member list is signed by an admin inside the encrypted group data. A member the server adds on its own
+    is not in that list, so every other member's browser warns. Removals and admin-made additions do not warn."""
+    import sqlite3
+    a, b, c, d = (ready_user(make, tmp_path, n) for n in ("alice", "bobby", "carol", "dave"))
+    goto_link(a, "/chats")
+    a.page.click("a[href='/chats/new']")
+    a.page.fill("#nc-title", "Roster"); a.page.fill("#nc-members", "bobby")
+    a.page.click("form[data-role=group] button")
+    wait(a.page, "/^\\/chats\\/[0-9a-f-]{36}$/.test(location.pathname)", timeout=30000)
+    chat_id = a.page.url.rsplit("/", 1)[1]
+    goto_link(b, "/chats")
+    wait(b.page, "[...document.querySelectorAll('.chatrow strong')].some(e => e.textContent === 'Roster')", timeout=30000)
+    b.page.click(".chatrow")
+    wait(b.page, "document.querySelector('[data-role=title]').textContent === 'Roster'", timeout=30000)
+    assert b.page.is_hidden("[data-role=rosterwarn]")
+    # an admin adds carol through the interface: no warning
+    a.page.click("[data-role=infobtn]")
+    wait(a.page, "document.querySelector('[data-role=addform]')")
+    a.page.fill("[data-role=addform] input", "carol"); a.page.press("[data-role=addform] input", "Enter")
+    wait(b.page, "document.querySelector('[data-role=sub]').textContent.includes('3 members')", timeout=40000)
+    assert b.page.is_hidden("[data-role=rosterwarn]")
+    # the server inserts dave directly in the database, with no admin involved
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+    con = sqlite3.connect(server["db"])
+    uid = con.execute("select id from users where username='dave'").fetchone()[0]
+    con.execute("insert into chat_members (chat_id, user_id, role, joined_at, joined_seq, last_read_seq, hidden) select id, ?, 'member', ?, 0, 0, 0 from chats", (uid, now))
+    con.execute("update chats set members_version = members_version + 1, rev = rev + 1, updated_at = ?", (now,))
+    con.commit(); con.close()
+    wait(b.page, "!document.querySelector('[data-role=rosterwarn]').hidden", timeout=40000)       # found by the next poll, no reload
+    warning = b.page.inner_text("[data-role=rosterwarn]")
+    assert "dave" in warning and "carol" not in warning and "alice" not in warning
+    # removing someone later never triggers the warning
+    a.page.click("button[aria-label='Remove carol']")
+    wait(b.page, "document.querySelector('[data-role=sub]').textContent.includes('3 members')", timeout=40000)
+    assert "carol" not in b.page.inner_text("[data-role=rosterwarn]")
+
+
+def test_pin_mute_and_archive_are_local_view_settings(make, server, tmp_path):
+    from tests.e2e.test_browser_e2e import db_rows
+    a, b, c = (ready_user(make, tmp_path, n) for n in ("alice", "bobby", "carol"))
+    for other in ("bobby", "carol"):
+        goto_link(a, "/chats"); a.page.click("a[href='/chats/new']")
+        wait(a.page, "document.querySelector('[data-role=directform]') || document.querySelector('form')")
+        a.page.fill("#nc-user", other); a.page.click("form[data-role=direct] button")
+        wait(a.page, "/^\\/chats\\/[0-9a-f-]{36}$/.test(location.pathname)", timeout=30000)
+        write(a, f"hello {other}")
+        wait(a.page, "document.querySelector('.bubble-text')", timeout=30000)
+    goto_link(a, "/chats")
+    wait(a.page, "document.querySelectorAll('.chatrow').length === 2", timeout=30000)
+    names = lambda: a.page.eval_on_selector_all(".chatrow strong", "els => els.map(e => e.textContent)")
+    assert names() == ["carol", "bobby"]                                           # newest first
+    a.page.click(".chatrow:has(strong:text-is('bobby'))")
+    wait(a.page, "/^\\/chats\\/[0-9a-f-]{36}$/.test(location.pathname)")
+    a.page.click("[data-role=infobtn]")
+    a.page.click("[data-role=pin]"); a.page.click("[data-role=mute]")
+    assert a.page.get_attribute("[data-role=pin]", "aria-pressed") == "true" and a.page.inner_text("[data-role=pin]") == "Unpin"
+    assert names() == ["bobby", "carol"]                                           # pinned first
+    assert a.page.is_visible(".chatrow [aria-label=Pinned]") and a.page.is_visible(".chatrow [aria-label=Muted]")
+    a.page.click("[data-role=archivechat]")
+    wait(a.page, "document.querySelectorAll('.chatrow').length === 1")
+    assert names() == ["carol"]
+    a.page.click("[data-filter=archived]")
+    assert names() == ["bobby"]
+    # nothing about this reached the server: no table or column knows about pins, mutes or archives
+    cols = db_rows(server, "select group_concat(name) from pragma_table_info('chats')")[0][0] + db_rows(server, "select group_concat(name) from pragma_table_info('chat_members')")[0][0]
+    assert not any(w in cols for w in ("pin", "mute", "archive"))
+    a.page.click("[data-role=archivechat]")
+    a.page.click("[data-filter=all]")
+    wait(a.page, "document.querySelectorAll('.chatrow').length === 2")

@@ -1,0 +1,116 @@
+"""Mailbox views and the sidebar in a real browser."""
+import pytest
+
+from tests.e2e.test_browser_e2e import make, audit, wait  # noqa: F401  (fixtures)
+from tests.e2e.test_chat_ui import ready_user
+from tests.e2e.test_ui_flows import goto_link
+
+pytestmark = pytest.mark.e2e
+
+
+def send_mail(user, to, subject):
+    user.page.evaluate("async ([to, s]) => { await window.TorMail.send([to], s, 'body of ' + s, {}); }", [to, subject])
+
+
+def subjects(page):
+    return page.evaluate("[...document.querySelectorAll('.msg:not([hidden]) [data-role=subject]')].map(e => e.textContent).sort()")
+
+
+def open_box(user, href):
+    goto_link(user, href)
+    wait(user.page, f"location.pathname === '{href}' && document.querySelector('[data-role=count]').textContent.length > 0", timeout=30000)
+    wait(user.page, "![...document.querySelectorAll('.msg [data-role=subject]')].some(e => e.textContent.startsWith('(decrypting'))", timeout=30000)
+
+
+def test_star_archive_bulk_and_counts(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    for s in ("one", "two", "three"):
+        send_mail(a, "bobby", s)
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["one", "three", "two"]
+    wait(b.page, "document.querySelector('#inbox-badge') && document.querySelector('#inbox-badge').textContent === '3'")
+    # star one message from its row
+    b.page.click(".msg:has([data-role=subject]:text-is('one')) [data-act=star]")
+    wait(b.page, "document.querySelector('.star-btn[aria-pressed=true]')")
+    # archive 'two' with its row button: it leaves the inbox and the unread count drops
+    b.page.click(".msg:has([data-role=subject]:text-is('two')) [data-act=archive]")
+    wait(b.page, "document.querySelectorAll('.msg').length === 2")
+    wait(b.page, "document.querySelector('#inbox-badge').textContent === '2'")
+    # bulk: select all two remaining, mark read -> badge disappears
+    b.page.check("[data-role=selall]")
+    assert "2 selected" in b.page.inner_text("[data-role=selcount]")
+    b.page.click("[data-bulk=read]")
+    wait(b.page, "document.querySelector('#inbox-badge').hidden")
+    # unread-only filter hides everything now
+    b.page.check("[data-role=unreadonly]")
+    wait(b.page, "document.querySelector('[data-role=empty]') && !document.querySelector('[data-role=empty]').hidden")
+    b.page.uncheck("[data-role=unreadonly]")
+    # views
+    open_box(b, "/archive")
+    assert subjects(b.page) == ["two"]
+    open_box(b, "/starred")
+    assert subjects(b.page) == ["one"]
+    b.page.click("[data-act=star]")                          # unstar inside the Starred view: it leaves the view
+    wait(b.page, "document.querySelectorAll('.msg').length === 0")
+    assert "No starred messages" in b.page.inner_text("[data-role=empty]")
+    open_box(b, "/archive")
+    b.page.check(".msg-sel"); b.page.click("[data-bulk=unarchive]")
+    wait(b.page, "document.querySelectorAll('.msg').length === 0")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["one", "three", "two"]
+    # bulk delete moves to Trash, then permanent delete asks first
+    b.page.check("[data-role=selall]"); b.page.click("[data-bulk=delete]")
+    wait(b.page, "document.querySelectorAll('.msg').length === 0")
+    open_box(b, "/trash")
+    assert subjects(b.page) == ["one", "three", "two"]
+    b.page.once("dialog", lambda d: d.accept())
+    b.page.check("[data-role=selall]"); b.page.click("[data-bulk=restore]")
+    wait(b.page, "document.querySelectorAll('.msg').length === 0")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["one", "three", "two"]
+
+
+def test_sidebar_collapse_and_phone_drawer(make, tmp_path):
+    a = ready_user(make, tmp_path, "alice")
+    assert a.page.is_visible("#nav a[href='/inbox']") and not a.page.is_visible("#menu-btn")
+    a.page.click("#collapse")
+    assert a.page.evaluate("document.body.classList.contains('nav-collapsed')")
+    assert not a.page.is_visible("#nav .nav-label")
+    assert a.page.is_visible("#nav a[href='/inbox']")                       # icons stay
+    assert a.page.evaluate("document.querySelector('#nav a[href=\"/inbox\"]').getAttribute('href')") == "/inbox"
+    a.page.set_viewport_size({"width": 390, "height": 800})
+    a.page.wait_for_timeout(300)
+    assert a.page.is_visible("#menu-btn") and not a.page.is_visible("#nav a[href='/inbox']")
+    a.page.click("#menu-btn"); a.page.wait_for_timeout(300)
+    assert a.page.is_visible("#nav a[href='/inbox']") and a.page.get_attribute("#menu-btn", "aria-expanded") == "true"
+    a.page.keyboard.press("Escape"); a.page.wait_for_timeout(300)
+    assert not a.page.is_visible("#nav a[href='/inbox']") and a.page.get_attribute("#menu-btn", "aria-expanded") == "false"
+    a.page.click("#menu-btn"); a.page.wait_for_timeout(300)
+    a.page.click("#nav a[href='/starred']")
+    wait(a.page, "location.pathname === '/starred'")
+    a.page.wait_for_timeout(300)
+    assert not a.page.is_visible("#nav a[href='/inbox']")                    # navigating closes the drawer
+    assert a.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_settings_categories_theme_and_keyboard(make, tmp_path):
+    a = ready_user(make, tmp_path, "alice")
+    goto_link(a, "/settings")
+    wait(a.page, "document.querySelector('#tab-general')")
+    assert a.page.is_visible("#h-account") and not a.page.is_visible("#h-delete") and not a.page.is_visible("#h-sessions")
+    a.page.focus("#tab-general"); a.page.keyboard.press("ArrowRight")
+    assert a.page.evaluate("document.activeElement.id") == "tab-appearance" and a.page.get_attribute("#tab-appearance", "aria-selected") == "true"
+    a.page.check("[data-role=theme-dark]")
+    assert a.page.evaluate("document.documentElement.getAttribute('data-theme')") == "dark"
+    a.page.check("[data-role=theme-system]")
+    assert a.page.evaluate("document.documentElement.getAttribute('data-theme')") is None
+    a.page.check("[data-role=theme-light]")
+    stored = a.page.evaluate("localStorage.getItem('tormail:theme')")
+    assert stored == "light"
+    a.page.check("[data-role=compact]")
+    assert a.page.evaluate("document.body.classList.contains('nav-collapsed')")
+    a.page.click("#tab-security")
+    assert a.page.is_visible("#h-sessions") and not a.page.is_visible("#h-account")
+    a.page.click("#tab-about")
+    assert "closed system" in a.page.inner_text("#view")

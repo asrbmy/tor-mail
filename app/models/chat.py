@@ -50,6 +50,7 @@ class ChatMessage(Base):
     __tablename__ = "chat_messages"
     __table_args__ = (
         UniqueConstraint("chat_id", "seq", name="uq_chat_messages_chat_seq"),
+        UniqueConstraint("chat_id", "sender_id", "client_id", name="uq_chat_messages_client"),   # a retried send is stored once
         CheckConstraint("size_bytes >= 0", name="size_nonnegative"),
     )
 
@@ -58,6 +59,7 @@ class ChatMessage(Base):
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     sender_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)   # emptied when deleted
+    client_id: Mapped[str | None] = mapped_column(String(36), nullable=True)        # random id chosen by the sender, for idempotent retries
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)

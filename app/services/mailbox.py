@@ -20,7 +20,7 @@ from app.security import policy, ratelimit
 
 ARMOR_BEGIN = "-----BEGIN PGP MESSAGE-----"
 ARMOR_END = "-----END PGP MESSAGE-----"
-FOLDERS = ("inbox", "sent", "trash")
+FOLDERS = ("inbox", "sent", "trash", "archive", "starred")     # archive and starred are views over inbox rows (flags), not folders
 
 
 class MailboxError(Exception):
@@ -155,6 +155,7 @@ def _recipient_item(row: MessageRecipient, msg: Message, sender_name: str | None
     item = {
         "id": str(msg.id), "sender": sender_name, "created_at": _iso(msg.created_at),
         "delivered_at": _iso(row.delivered_at), "size_bytes": msg.size_bytes, "is_read": row.is_read,
+        "starred": row.starred, "archived": row.archived,
         "deleted_at": _iso(row.deleted_at),
     }
     if with_body:
@@ -171,7 +172,7 @@ def list_folder(db: Session, settings: Settings, user: User, folder: str, cursor
     if folder == "sent":
         return _list_sent(db, user, after, limit)
 
-    fid = _folder_id(db, user.id, folder)
+    fid = _folder_id(db, user.id, "trash" if folder == "trash" else "inbox")
     key = MessageRecipient.deleted_at if folder == "trash" else MessageRecipient.delivered_at
     q = (
         select(MessageRecipient, Message, User.username)
@@ -179,6 +180,12 @@ def list_folder(db: Session, settings: Settings, user: User, folder: str, cursor
         .outerjoin(User, User.id == Message.sender_id)
         .where(MessageRecipient.recipient_id == user.id, MessageRecipient.folder_id == fid)
     )
+    if folder == "inbox":
+        q = q.where(MessageRecipient.archived.is_(False))
+    elif folder == "archive":
+        q = q.where(MessageRecipient.archived.is_(True))
+    elif folder == "starred":
+        q = q.where(MessageRecipient.starred.is_(True))
     if after:
         ts, mid = after
         q = q.where(or_(key < ts, and_(key == ts, MessageRecipient.message_id < mid)))
@@ -191,11 +198,12 @@ def list_folder(db: Session, settings: Settings, user: User, folder: str, cursor
         last_row = rows[-1][0]
         nxt = encode_cursor(getattr(last_row, key.key), last_row.message_id)
     unread = None
-    if folder == "inbox":
+    if folder in ("inbox", "archive", "starred"):
+        fid = _folder_id(db, user.id, "inbox")
         unread = db.scalar(
             select(func.count()).select_from(MessageRecipient).where(
                 MessageRecipient.recipient_id == user.id, MessageRecipient.folder_id == fid,
-                MessageRecipient.is_read.is_(False),
+                MessageRecipient.is_read.is_(False), MessageRecipient.archived.is_(False),
             )
         )
     return Page(items, nxt, unread)
@@ -237,16 +245,19 @@ def _recipient_names(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, list[
 
 
 def _recipient_row(db: Session, user: User, folder: str, mid: uuid.UUID):
-    if folder not in ("inbox", "trash"):
+    if folder not in ("inbox", "trash", "archive", "starred"):
         return None
-    fid = _folder_id(db, user.id, folder)
-    return db.execute(
+    fid = _folder_id(db, user.id, "trash" if folder == "trash" else "inbox")
+    q = (
         select(MessageRecipient, Message, User.username)
         .join(Message, Message.id == MessageRecipient.message_id)
         .outerjoin(User, User.id == Message.sender_id)
         .where(MessageRecipient.message_id == mid, MessageRecipient.recipient_id == user.id,
                MessageRecipient.folder_id == fid)
-    ).first()
+    )
+    if folder == "archive":
+        q = q.where(MessageRecipient.archived.is_(True))
+    return db.execute(q).first()
 
 
 def get_message(db: Session, user: User, folder: str, mid: uuid.UUID) -> dict:
@@ -264,6 +275,27 @@ def get_message(db: Session, user: User, folder: str, mid: uuid.UUID) -> dict:
         raise NotFound
     row, msg, sender = found
     return _recipient_item(row, msg, sender, True)
+
+
+def set_flags(db: Session, user: User, mid: uuid.UUID, starred: bool | None = None, archived: bool | None = None) -> None:
+    """Star/unstar and archive/unarchive a message that is in the inbox (archived messages stay in the inbox folder)."""
+    found = _recipient_row(db, user, "inbox", mid)
+    if found is None:
+        raise NotFound
+    if starred is not None:
+        found[0].starred = starred
+    if archived is not None:
+        found[0].archived = archived
+    db.commit()
+
+
+def summary(db: Session, user: User) -> dict:
+    """Counts for the sidebar. Numbers only."""
+    fid = _folder_id(db, user.id, "inbox")
+    unread = db.scalar(select(func.count()).select_from(MessageRecipient).where(
+        MessageRecipient.recipient_id == user.id, MessageRecipient.folder_id == fid,
+        MessageRecipient.is_read.is_(False), MessageRecipient.archived.is_(False)))
+    return {"inbox_unread": unread}
 
 
 def set_read(db: Session, user: User, mid: uuid.UUID, is_read: bool) -> None:
@@ -300,8 +332,8 @@ def delete_message(db: Session, user: User, folder: str, mid: uuid.UUID, now: da
     if found is None:
         raise NotFound
     row = found[0]
-    if folder == "inbox":
-        row.folder_id, row.deleted_at = _folder_id(db, user.id, "trash"), now
+    if folder in ("inbox", "archive", "starred"):
+        row.folder_id, row.deleted_at, row.archived = _folder_id(db, user.id, "trash"), now, False
         db.commit()
         return "trashed"
     db.delete(row)

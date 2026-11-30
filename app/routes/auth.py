@@ -67,6 +67,8 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
         db.commit()
     except svc.PowRejected:
         raise HTTPException(400, "Proof of work missing, invalid, expired or already used") from None
+    except svc.RegistrationClosed:
+        raise HTTPException(403, "Registration is closed on this service.") from None
     except svc.UsernameTaken:
         raise HTTPException(409, "Username unavailable") from None
     except svc.RateLimited as e:
@@ -83,6 +85,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         user, token, session = svc.login(db, st.settings, st.secret, st.passwords, body.username, body.password)
     except svc.InvalidCredentials:
         raise HTTPException(401, "Invalid username or password") from None
+    except svc.Suspended:
+        raise HTTPException(403, "This account has been suspended by the operator.") from None
     except svc.RateLimited as e:
         raise rate_limited(e) from None
     if old:  # drop any session cookie presented at login (fixation hygiene)
@@ -93,7 +97,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 
 @router.get("/me")
 def me(auth: AuthContext = Depends(current_auth)) -> dict:
-    return {"username": auth.user.username, "csrf_token": auth.csrf}
+    return {"username": auth.user.username, "csrf_token": auth.csrf, "is_admin": bool(auth.user.is_admin)}
 
 
 @router.post("/logout", status_code=204)

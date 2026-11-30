@@ -1,0 +1,6 @@
+[Unit]
+Description=Tor-Mail maintenance purge (expired messages, sessions, old events)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker compose -f /opt/tor-mail/docker-compose.yml exec -T app python -m scripts.purge

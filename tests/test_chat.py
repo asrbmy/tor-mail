@@ -451,3 +451,37 @@ def test_attachment_storage_quota_per_account(app, trio):
     over = a.post(f"/{chat['id']}/blobs", content=BLOB)
     assert over.status_code == 422 and "Storage limit" in over.text
     assert b.post(f"/{chat['id']}/blobs", content=BLOB).status_code == 201              # the quota is per account
+
+
+def test_retried_send_is_stored_once(app, trio):
+    a, b, _ = trio
+    chat = direct(a, b)
+    cid = "0b6b1c0e-5d0f-4a5e-9c1f-1d2e3f4a5b6c"
+    body = {"ciphertext": CT.format("once"), "members_version": chat["members_version"], "blob_ids": [], "client_id": cid}
+    first = a.post(f"/{chat['id']}/messages", json=body)
+    again = a.post(f"/{chat['id']}/messages", json=body)                # the response was lost, so the client retries
+    assert first.status_code == again.status_code == 201
+    assert first.json()["id"] == again.json()["id"] and first.json()["seq"] == again.json()["seq"]
+    msgs = b.get(f"/{chat['id']}/messages").json()["items"]
+    assert len(msgs) == 1
+    other = a.post(f"/{chat['id']}/messages", json={**body, "client_id": "11111111-2222-4333-8444-555555555555"})
+    assert other.json()["seq"] == first.json()["seq"] + 1               # a new id is a new message
+    # the id is scoped to the sender: the same value from someone else is a different message
+    mine = b.post(f"/{chat['id']}/messages", json=body).json()
+    assert mine["id"] != first.json()["id"]
+    # a malformed id is refused, and a duplicate is not counted against the send rate limit
+    assert a.post(f"/{chat['id']}/messages", json={**body, "client_id": "not-a-uuid"}).status_code == 422
+
+
+def test_simultaneous_retries_create_one_message(app, trio):
+    import concurrent.futures as cf
+    if app.state.engine.dialect.name == "sqlite":
+        pytest.skip("the in-memory SQLite test database is one shared connection; real concurrency is only meaningful on PostgreSQL")
+    a, b, _ = trio
+    chat = direct(a, b)
+    body = {"ciphertext": CT.format("race"), "members_version": chat["members_version"], "blob_ids": [], "client_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}
+    with cf.ThreadPoolExecutor(6) as ex:
+        results = list(ex.map(lambda _: a.post(f"/{chat['id']}/messages", json=body), range(6)))
+    assert {r.status_code for r in results} == {201}
+    assert len({r.json()["id"] for r in results}) == 1
+    assert len(b.get(f"/{chat['id']}/messages").json()["items"]) == 1

@@ -1,4 +1,4 @@
-"""Container health probe: asks the app for /healthz over its Unix socket (there is no TCP listener)."""
+"""Container health probe: asks the app for /readyz (database reachable) over its Unix socket (there is no TCP listener)."""
 import socket
 import sys
 
@@ -8,7 +8,7 @@ try:
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(3)
     s.connect(SOCKET)
-    s.sendall(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")
+    s.sendall(b"GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n")
     ok = s.recv(64).startswith(b"HTTP/1.1 200")
 except OSError:
     ok = False
