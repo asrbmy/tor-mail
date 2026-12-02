@@ -14,7 +14,7 @@ from app.models import AuditHead, AuditLog, utcnow
 GENESIS = "0" * 64
 ACTIONS = {
     "admin_login", "admin_login_failed", "denied", "account_suspend", "account_unsuspend", "account_delete", "sessions_revoke",
-    "setting_change", "role_grant", "role_remove", "backup_status_seen", "release_status_seen",
+    "setting_change", "role_grant", "role_remove", "mfa_enable", "mfa_disable", "backup_status_seen", "release_status_seen",
 }
 
 

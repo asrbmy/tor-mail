@@ -3,12 +3,14 @@ returns message content, subjects, attachments, keys, contact lists or per-user 
 keep it so. Every route checks the caller's role on the server (see app.deps.require_perm)."""
 from __future__ import annotations
 
+from pydantic import Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.deps import AuthContext, get_db, require_admin, require_perm
 from app.routes.auth import Strict
 from app.services import admin as svc
+from app.services import auth as auth_svc
 from app.services import audit
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -20,6 +22,25 @@ class RegistrationIn(Strict):
 
 class ConfirmIn(Strict):
     confirm: str
+    password: str = Field(min_length=1, max_length=256)       # re-authentication: a stolen session alone cannot do this
+
+
+class ReauthIn(Strict):
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _reauth(request: Request, db: Session, auth: AuthContext, password: str) -> None:
+    """Destructive actions need the administrator's own password again. It goes through the same throttled check as sign-in:
+    after repeated wrong guesses the account is locked out for a growing time (429), and every failure is audited."""
+    st = request.app.state
+    try:
+        auth_svc.verify_user_password(db, st.settings, st.secret, st.passwords, auth.user.username, password)
+    except auth_svc.RateLimited as e:
+        raise HTTPException(429, "Too many attempts. Try again later.", headers={"Retry-After": str(e.retry_after)}) from None
+    except auth_svc.InvalidCredentials:
+        audit.write(db, auth.user.username, svc.role_of(auth.user) or "none", "denied", "reauth", "denied", request.method)
+        db.commit()
+        raise HTTPException(403, "Password is incorrect.") from None
 
 
 def _fail(e: svc.AdminError) -> HTTPException:
@@ -104,7 +125,9 @@ def revoke(username: str, auth: AuthContext = Depends(require_perm("users.revoke
 
 
 @router.post("/users/{username}/delete", status_code=204)
-def delete_user(username: str, body: ConfirmIn, auth: AuthContext = Depends(require_perm("users.delete", write=True)), db: Session = Depends(get_db)) -> Response:
+def delete_user(username: str, body: ConfirmIn, request: Request, auth: AuthContext = Depends(require_perm("users.delete", write=True)),
+                db: Session = Depends(get_db)) -> Response:
+    _reauth(request, db, auth, body.password)
     try:
         svc.delete_user(db, auth.user, username, body.confirm)
     except svc.AdminError as e:
@@ -146,7 +169,9 @@ def admins(auth: AuthContext = Depends(require_perm("admins.view")), db: Session
 
 
 @router.post("/admins/{username}/remove", status_code=204)
-def remove_admin(username: str, auth: AuthContext = Depends(require_perm("admins.remove", write=True)), db: Session = Depends(get_db)) -> Response:
+def remove_admin(username: str, body: ReauthIn, request: Request, auth: AuthContext = Depends(require_perm("admins.remove", write=True)),
+                 db: Session = Depends(get_db)) -> Response:
+    _reauth(request, db, auth, body.password)
     try:
         svc.remove_admin(db, auth.user, username)
     except svc.AdminError as e:

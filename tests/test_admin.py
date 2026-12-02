@@ -8,7 +8,7 @@ from app.services import admin as admin_svc
 from tests.conftest import PW, csrf, new_client, register
 from tests.test_chat import CT, P, direct, group, say, trio  # noqa: F401  (fixture)
 
-FORBIDDEN_KEYS = {"ciphertext", "subject", "body", "public_key", "public_key_armored", "encrypted_private_key", "meta_ciphertext", "password_hash",
+FORBIDDEN_KEYS = {"ciphertext", "subject", "body", "public_key", "public_key_armored", "encrypted_private_key", "meta_ciphertext", "password_hash", "totp_secret", "totp_last_step",
                   "token", "token_hash", "preview", "members", "recipients", "sender", "last_message", "blobs", "fingerprint"}
 SECRET_MARKERS = ("BEGIN PGP", "SECRET-PLAINTEXT-MARKER", "meta-")
 

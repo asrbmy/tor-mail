@@ -160,6 +160,7 @@
     { re: /^\/login$/, view: viewLogin, auth: false },
     { re: /^\/(inbox|starred|archive|sent|trash)$/, view: viewMailbox, auth: true },
     { re: /^\/compose$/, view: viewCompose, auth: true },
+    { re: /^\/drafts$/, view: viewDrafts, auth: true },
     { re: /^\/message\/(inbox|starred|archive|sent|trash)\/([0-9a-f-]{36})$/, view: viewMessage, auth: true },
     { re: /^\/settings$/, view: viewSettings, auth: true },
     { re: /^\/keys$/, view: viewKeys, auth: true },
@@ -323,7 +324,17 @@
   function viewLogin() {
     var node = clone('v-login'), form = role(node, 'form');
     form.addEventListener('submit', guard(async function () {
-      await M.login($('#login-user', node).value.trim(), $('#login-pass', node).value);
+      var codeBox = role(node, 'mfa'), code = $('#login-code', node);
+      try {
+        await M.login($('#login-user', node).value.trim(), $('#login-pass', node).value, codeBox.hidden ? '' : code.value.trim());
+      } catch (e) {
+        if (e && e.message === 'mfa_required') {          // only said after the password was right
+          codeBox.hidden = false; code.required = true; code.focus();
+          throw new Error('Enter the 6-digit code from your authenticator app.');
+        }
+        if (e && e.status === 401) { throw new Error(e.message); }       // a failed sign-in is not an expired session: stay on this page and keep what was typed
+        throw e;
+      }
       await refreshKeyInfo();
       var next = safeNext(new URLSearchParams(location.search).get('next'));
       if (!app.keyInfo) { flash('You have not created an encryption key yet.'); return navigate('/keys'); }
@@ -500,8 +511,28 @@
     var params = new URLSearchParams(location.search);
     to.value = (params.get('to') || '').slice(0, 200); subj.value = (params.get('subject') || '').slice(0, 300);
     role(node, 'nokey').hidden = !!app.keyInfo;
-    mountUnlock(role(node, 'unlock'));
     var changed = [];       // recipients whose key changed since you last wrote to them
+    var draftId = (params.get('draft') || '').slice(0, 40) || null, saveBtn = role(node, 'save'), discardBtn = role(node, 'discard');
+    discardBtn.hidden = !draftId;
+    async function loadDraft() {
+      if (!draftId || !M.state.unlocked.length) { return; }
+      var d = await M.openDraft(await M.getDraft(draftId));
+      to.value = d.to; subj.value = d.subject; body.value = d.body; say('Draft loaded.');
+    }
+    mountUnlock(role(node, 'unlock'), loadDraft);
+    loadDraft().catch(onError);
+    saveBtn.addEventListener('click', guard(async function () {
+      if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
+      if (!to.value.trim() && !subj.value.trim() && !body.value.trim()) { throw new Error('There is nothing to save yet.'); }
+      var r = await M.saveDraft(draftId, { to: to.value, subject: subj.value, body: body.value });
+      if (!draftId) { draftId = r.id; discardBtn.hidden = false; history.replaceState(null, '', '/compose?draft=' + encodeURIComponent(draftId)); }
+      say('Draft saved (encrypted to your key).');
+    }));
+    discardBtn.addEventListener('click', guard(async function () {
+      if (!draftId) { return; }
+      await M.deleteDraft(draftId); draftId = null; discardBtn.hidden = true; to.value = ''; subj.value = ''; body.value = '';
+      history.replaceState(null, '', '/compose'); say('Draft discarded.');
+    }));
     form.addEventListener('submit', guard(async function () {
       if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
       var seen = {}, names = to.value.split(/[\s,;]+/).map(function (s) { return s.toLowerCase(); }).filter(function (s) {
@@ -517,6 +548,7 @@
       try {
         var res = await M.send(names, subj.value, body.value, { acceptKeyChange: accept });
         to.value = ''; subj.value = ''; body.value = '';
+        if (draftId) { try { await M.deleteDraft(draftId); } catch (e2) { /* the draft may already be gone */ } draftId = null; discardBtn.hidden = true; history.replaceState(null, '', '/compose'); }
         role(node, 'keychange').hidden = true; role(node, 'keychange-ok').checked = false; changed = [];
         say('Delivered to ' + res.delivered_to.join(', ') + '. The subject and text were encrypted in your browser first.');
       } catch (e) {
@@ -532,6 +564,32 @@
       } finally { btn.disabled = false; }
     }));
     return { node: node, title: 'New message' };
+  }
+
+  function viewDrafts() {
+    var node = clone('v-drafts'), listEl = role(node, 'list'), emptyEl = role(node, 'empty');
+    async function paint() {
+      clear(listEl);
+      var data = await M.listDrafts();
+      emptyEl.hidden = data.items.length > 0;
+      if (!M.state.unlocked.length) {
+        data.items.forEach(function () { /* nothing readable until the key is unlocked */ });
+        if (data.items.length) { say(data.items.length + ' saved draft(s). Unlock your key to read them.'); }
+        return;
+      }
+      for (var i = 0; i < data.items.length; i++) {
+        var it = data.items[i], li = el('li', 'msg'), title, a;
+        try { var d = await M.openDraft(it); title = d.subject || d.to || '(empty draft)'; } catch (e) { title = '(cannot be read with this key)'; }
+        a = el('a', '', title); a.href = '/compose?draft=' + encodeURIComponent(it.id); a.setAttribute('data-link', '');
+        li.appendChild(a); li.appendChild(el('span', 'meta', ' \u00b7 ' + fmt(it.updated_at) + ' \u00b7 ' + fmtSize(it.size)));
+        var del = el('button', 'secondary small', 'Delete'); del.type = 'button'; del.setAttribute('aria-label', 'Delete draft ' + title);
+        (function (id) { del.addEventListener('click', guard(async function () { await M.deleteDraft(id); say('Draft deleted.'); await paint(); })); })(it.id);
+        li.appendChild(del); listEl.appendChild(li);
+      }
+    }
+    mountUnlock(role(node, 'unlock'), paint);
+    paint().catch(onError);
+    return { node: node, title: 'Drafts' };
   }
 
   // ---- read a message ----------------------------------------------------------------------------------------------------

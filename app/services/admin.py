@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
-from app.models import (AppSetting, Chat, ChatBlob, ChatMessage, Message, MessageRecipient, SecurityEvent, User, UserSession, utcnow)
+from app.models import (AppSetting, AuditLog, Chat, ChatBlob, ChatMessage, Message, MessageRecipient, SecurityEvent, User, UserSession, utcnow)
 from app.services import audit
 
 EVENT_RETENTION = timedelta(days=30)
@@ -240,6 +240,25 @@ def set_admin(db: Session, username: str, role: str | None) -> None:
     db.commit()
 
 
+def mfa_enroll(db: Session, username: str) -> tuple[str, str]:
+    """Server command line only. Returns (secret, otpauth URI), shown once. Replaces any earlier authenticator."""
+    from app.security import totp
+    target = _target(db, username)
+    if not target.is_admin:
+        raise Refused("Only administrator accounts use an authenticator.")
+    target.totp_secret, target.totp_last_step = totp.new_secret(), None
+    audit.write(db, "server-cli", "cli", "mfa_enable", target.username, "ok", "")
+    db.commit()
+    return target.totp_secret, totp.provisioning_uri(target.totp_secret, target.username)
+
+
+def mfa_remove(db: Session, username: str) -> None:
+    target = _target(db, username)
+    target.totp_secret, target.totp_last_step = None, None
+    audit.write(db, "server-cli", "cli", "mfa_disable", target.username, "ok", "")
+    db.commit()
+
+
 # ---- events ----------------------------------------------------------------------------------------------------
 
 
@@ -261,7 +280,23 @@ def security_summary(db: Session, now: datetime | None = None) -> dict:
         rows = db.execute(select(SecurityEvent.kind, func.coalesce(func.sum(SecurityEvent.count), 0)).where(SecurityEvent.created_at >= now - span).group_by(SecurityEvent.kind)).all()
         out[label] = {k: int(v) for k, v in rows}
     out["audit_chain"] = audit.verify(db)
+    out["alerts"] = alerts(db, now)
     return out
+
+
+ALERT_RULES = (            # (audit action, threshold in the last hour, message)
+    ("admin_login_failed", 3, "Repeated failed administrator sign-ins in the last hour."),
+    ("denied", 3, "Repeated denied administrator actions (missing permission or wrong password) in the last hour."),
+    ("sessions_revoke", 5, "Many sessions were revoked in the last hour."),
+    ("account_delete", 3, "Several accounts were deleted in the last hour."),
+)
+
+
+def alerts(db: Session, now: datetime | None = None) -> list[dict]:
+    """Rule-based flags for unusual administrative activity, computed from the audit log. These are prompts to look, not proof of anything."""
+    now = now or utcnow()
+    rows = dict(db.execute(select(AuditLog.action, func.count()).where(AuditLog.created_at >= now - timedelta(hours=1)).group_by(AuditLog.action)).all())
+    return [{"action": a, "count": rows[a], "message": m} for a, n, m in ALERT_RULES if rows.get(a, 0) >= n]
 
 
 # ---- health and resources ----------------------------------------------------------------------------------

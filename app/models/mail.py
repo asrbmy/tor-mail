@@ -70,3 +70,16 @@ class MessageRecipient(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)   # inbox rows only; hidden from Inbox, shown in Archive
     delivered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Draft(Base):
+    """An unsent message, kept as an OpenPGP message encrypted in the browser to the author's own key (and signed by it).
+    The server cannot read the recipients, subject or text; it sees only the owner, size and last-saved time."""
+    __tablename__ = "drafts"
+    __table_args__ = (Index("ix_drafts_user_updated", "user_id", "updated_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

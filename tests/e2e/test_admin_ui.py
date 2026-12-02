@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from tests.e2e.test_browser_e2e import audit, make, wait  # noqa: F401  (fixtures)
+from tests.e2e.test_browser_e2e import LOGIN_PW, audit, make, wait  # noqa: F401  (fixtures)
 from tests.e2e.test_chat_ui import AXE
 from tests.e2e.test_ui_flows import ui_register
 
@@ -66,6 +66,8 @@ def test_operator_page_manages_accounts_and_is_hidden_from_others(make, server, 
     wait(a.page, "document.querySelector('dialog.confirm').open")
     assert a.page.is_disabled("[data-role=dlgok]")
     a.page.fill("#admin-dlg-typed", "bobby")
+    assert a.page.is_disabled("[data-role=dlgok]")               # the typed name alone is not enough: the password is needed too
+    a.page.fill("#admin-dlg-pw", "x")
     assert not a.page.is_disabled("[data-role=dlgok]")
     a.page.click("[data-role=dlgcancel]")
 
@@ -100,3 +102,29 @@ def test_a_support_administrator_sees_only_the_sections_of_that_role(make, serve
     wait(a.page, "document.querySelector('.admin .detail h3')")
     text = a.page.inner_text(".admin .detail")
     assert "Delete account" not in text and "Sign out everywhere" not in text    # buttons for rights the role lacks are not offered
+
+
+def test_administrator_with_an_authenticator_signs_in_with_the_code(make, server):
+    import time
+
+    from app.security import totp
+    a = make("sam")
+    ui_register(a)
+    secret = totp.new_secret()
+    con = sqlite3.connect(server["db"])
+    con.execute("update users set is_admin = 1, admin_role = 'owner', totp_secret = ? where username = 'sam'", (secret,))
+    con.commit(); con.close()
+    a.page.evaluate("fetch('/api/auth/logout', {method: 'POST', headers: {'X-CSRF-Token': document.cookie}})")   # may fail; the cookie is cleared below
+    a.ctx.clear_cookies()
+    a.page.goto(a.base + "/login")
+    a.page.fill("#login-user", "sam"); a.page.fill("#login-pass", LOGIN_PW)
+    assert a.page.is_hidden("#login-code")
+    a.page.click("button[type=submit]")
+    wait(a.page, "!document.querySelector('[data-role=mfa]').hidden")                    # appears only after the password was accepted
+    a.page.fill("#login-code", "000000")
+    a.page.click("button[type=submit]")
+    wait(a.page, "document.body.textContent.includes('Invalid username or password')")
+    assert "/login" in a.page.url
+    a.page.fill("#login-code", totp._code(secret, int(time.time() // 30)))
+    a.page.click("button[type=submit]")
+    wait(a.page, "location.pathname !== '/login'", timeout=30000)

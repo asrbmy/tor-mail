@@ -55,7 +55,7 @@ def test_denied_attempts_are_audited_and_ordinary_accounts_get_404(app, trio):
     a, b, _ = trio
     make_admin(app, "alice", "support")
     assert a.c.get("/api/admin/audit").status_code == 403
-    assert a.c.post("/api/admin/users/bobby/delete", headers=a.h, json={"confirm": "bobby"}).status_code == 403
+    assert a.c.post("/api/admin/users/bobby/delete", headers=a.h, json={"confirm": "bobby", "password": PW}).status_code == 403
     assert b.c.get("/api/admin/audit").status_code == 404
     with app.state.session_factory() as db:
         rows = audit.entries(db, 50, 0, "denied", "", "")["items"]
@@ -81,10 +81,10 @@ def test_delete_needs_owner_and_typed_confirmation_and_follows_retention_rule(ap
     a, b, c = staff
     chat = direct(a, b)
     say(b, chat, "SECRET-PLAINTEXT-MARKER")
-    assert c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bob"}).status_code == 422
-    assert c.c.post("/api/admin/users/carol/delete", headers=c.h, json={"confirm": "carol"}).status_code == 422     # not yourself
+    assert c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bob", "password": PW}).status_code == 422
+    assert c.c.post("/api/admin/users/carol/delete", headers=c.h, json={"confirm": "carol", "password": PW}).status_code == 422     # not yourself
     assert c.c.post("/api/admin/users/bobby/delete", headers=c.h).status_code == 422                                # confirmation required
-    assert c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bobby"}).status_code == 204
+    assert c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bobby", "password": PW}).status_code == 204
     assert b.c.get("/api/auth/me").status_code == 401
     assert new_client(app).post("/api/auth/login", json={"username": "bobby", "password": PW}).status_code == 401
     # the retention rule: what bobby sent stays in the chat as ciphertext for alice, with the sender cleared
@@ -175,9 +175,9 @@ def test_ordinary_failed_login_becomes_a_folded_security_event(app, staff):
 def test_admin_removal_rules(app, staff):
     a, _, c = staff
     make_admin(app, "alice", "security")
-    assert c.c.post("/api/admin/admins/carol/remove", headers=c.h).status_code == 422          # not yourself
-    assert a.c.post("/api/admin/admins/carol/remove", headers=a.h).status_code == 403          # only an owner
-    assert c.c.post("/api/admin/admins/alice/remove", headers=c.h).status_code == 204
+    assert c.c.post("/api/admin/admins/carol/remove", headers=c.h, json={"password": PW}).status_code == 422          # not yourself
+    assert a.c.post("/api/admin/admins/carol/remove", headers=a.h, json={"password": PW}).status_code == 403          # only an owner
+    assert c.c.post("/api/admin/admins/alice/remove", headers=c.h, json={"password": PW}).status_code == 204
     assert a.c.get("/api/admin/overview").status_code == 404                                    # no longer an administrator
     assert [x["username"] for x in c.c.get("/api/admin/admins").json()["items"]] == ["carol"]
     acts = [e["action"] for e in c.c.get("/api/admin/audit").json()["items"]]
@@ -188,7 +188,7 @@ def test_the_last_owner_cannot_be_removed(app, trio):
     a, b, _ = trio
     make_admin(app, "alice", "owner")
     make_admin(app, "bobby", "owner")
-    assert a.c.post("/api/admin/admins/bobby/remove", headers=a.h).status_code == 204
+    assert a.c.post("/api/admin/admins/bobby/remove", headers=a.h, json={"password": PW}).status_code == 204
     with app.state.session_factory() as db:
         with pytest.raises(admin_svc.AdminError):
             admin_svc.remove_admin(db, db.query(User).filter_by(username="alice").one(), "alice")
@@ -224,3 +224,41 @@ def test_delivery_view_is_numbers_and_no_queue_is_pretended(app, staff):
     d = c.c.get("/api/admin/delivery").json()
     assert "SECRET" not in json.dumps(d)
     assert d.get("pending") in (0, None) or d["pending"] == 0
+
+
+def test_destructive_admin_actions_need_the_administrators_password_again(app, staff):
+    a, b, c = staff
+    # a stolen session alone is not enough: wrong password -> 403, audited, nothing deleted or removed
+    bad = {"confirm": "bobby", "password": "not my password at all"}
+    assert c.c.post("/api/admin/users/bobby/delete", headers=c.h, json=bad).status_code == 403
+    assert c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bobby"}).status_code == 422      # field required
+    assert b.c.get("/api/auth/me").status_code == 200
+    make_admin(app, "alice", "security")
+    assert c.c.post("/api/admin/admins/alice/remove", headers=c.h, json={"password": "nope nope nope nope"}).status_code == 403
+    assert a.c.get("/api/admin/overview").status_code == 200
+    items = c.c.get("/api/admin/audit").json()["items"]
+    assert [e["target"] for e in items if e["action"] == "denied"].count("reauth") == 2
+    assert "nope nope" not in json.dumps(items) and "not my password" not in json.dumps(items)
+    assert c.c.get("/api/admin/events?kind=login_failed").json()["items"][0]["count"] >= 2
+
+
+def test_reauthentication_guesses_are_throttled_like_sign_in(app, staff):
+    _, _, c = staff
+    codes = [c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bobby", "password": f"wrong guess number {i} here"}).status_code for i in range(7)]
+    assert codes[:5] == [403] * 5 and 429 in codes[5:]
+    # while locked even the right password is refused, and nothing was deleted
+    r = c.c.post("/api/admin/users/bobby/delete", headers=c.h, json={"confirm": "bobby", "password": PW})
+    assert r.status_code == 429 and "retry-after" in r.headers
+
+
+def test_repeated_denials_raise_an_alert_in_the_security_summary(app, trio):
+    a, _, _ = trio
+    make_admin(app, "alice", "support")
+    assert a.c.get("/api/admin/audit").status_code == 403
+    assert a.c.get("/api/admin/security").status_code == 403         # support cannot see it, but the attempts are counted
+    for _ in range(3):
+        a.c.get("/api/admin/audit")
+    make_admin(app, "bobby", "owner")
+    b = sign_in_as(app, "bobby")
+    r = b[0].get("/api/admin/security").json()
+    assert [x["action"] for x in r["alerts"]] == ["denied"] and r["alerts"][0]["count"] >= 3

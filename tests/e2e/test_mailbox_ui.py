@@ -114,3 +114,30 @@ def test_settings_categories_theme_and_keyboard(make, tmp_path):
     assert a.page.is_visible("#h-sessions") and not a.page.is_visible("#h-account")
     a.page.click("#tab-about")
     assert "closed system" in a.page.inner_text("#view")
+
+
+def test_drafts_are_saved_encrypted_reopened_sent_and_removed(make, tmp_path, server):
+    import sqlite3
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    goto_link(a, "/compose")
+    a.page.fill("#compose-to", "bobby"); a.page.fill("#compose-subject", "secret plan"); a.page.fill("#compose-body", "meet at the old bridge")
+    a.page.click("[data-role=save]")
+    wait(a.page, "location.search.startsWith('?draft=')")
+    # what the server holds is ciphertext only
+    con = sqlite3.connect(server["db"])
+    raw = con.execute("select ciphertext from drafts").fetchall()
+    con.close()
+    assert len(raw) == 1 and b"BEGIN PGP MESSAGE" in raw[0][0] and b"secret plan" not in raw[0][0] and b"old bridge" not in raw[0][0]
+    goto_link(a, "/drafts")
+    wait(a.page, "[...document.querySelectorAll('[data-role=list] a')].some(e => e.textContent === 'secret plan')", timeout=30000)
+    a.page.click("[data-role=list] a")
+    wait(a.page, "document.querySelector('#compose-body') && document.querySelector('#compose-body').value === 'meet at the old bridge'", timeout=30000)
+    assert a.page.input_value("#compose-to") == "bobby" and a.page.is_visible("[data-role=discard]")
+    a.page.click("[data-role=send]")
+    wait(a.page, "document.body.textContent.includes('Delivered to bobby')", timeout=60000)
+    con = sqlite3.connect(server["db"])
+    assert con.execute("select count(*) from drafts").fetchone()[0] == 0      # sending removes the draft
+    con.close()
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["secret plan"]

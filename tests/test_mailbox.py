@@ -326,3 +326,51 @@ def test_flags_are_private_and_need_csrf_and_valid_input(trio):
     assert flags(trio["bobby"], mid, other=True).status_code == 422
     assert ids(trio["mallory"], "starred") == [] and ids(trio["alice"], "archive") == []
     assert trio["bobby"][0].get("/api/summary").status_code == 200
+
+
+# ---- drafts --------------------------------------------------------------------------------------------
+
+
+def test_draft_lifecycle_and_privacy_between_users(trio):
+    a, m = trio["alice"], trio["mallory"]
+    r = a[0].post("/api/drafts", headers=a[1], json={"ciphertext": armor("draft one")})
+    assert r.status_code == 201 and "ciphertext" not in r.json()
+    did = r.json()["id"]
+    assert [d["id"] for d in a[0].get("/api/drafts").json()["items"]] == [did]
+    assert "draft one" in a[0].get(f"/api/drafts/{did}").json()["ciphertext"]
+    assert a[0].put(f"/api/drafts/{did}", headers=a[1], json={"ciphertext": armor("draft two")}).status_code == 200
+    assert "draft two" in a[0].get(f"/api/drafts/{did}").json()["ciphertext"]
+    # another account sees nothing and can change nothing; it looks exactly like a missing draft
+    assert m[0].get("/api/drafts").json()["items"] == []
+    for call in (m[0].get(f"/api/drafts/{did}"), m[0].put(f"/api/drafts/{did}", headers=m[1], json={"ciphertext": armor("x")}),
+                 m[0].delete(f"/api/drafts/{did}", headers=m[1])):
+        assert call.status_code == 404
+    assert a[0].delete(f"/api/drafts/{did}", headers=a[1]).status_code == 204
+    assert a[0].get(f"/api/drafts/{did}").status_code == 404
+
+
+def test_drafts_refuse_plaintext_missing_csrf_oversize_and_unknown_ids(trio, app):
+    a = trio["alice"]
+    assert a[0].post("/api/drafts", headers=a[1], json={"ciphertext": "dear bob, my secret"}).status_code == 422
+    assert a[0].post("/api/drafts", json={"ciphertext": armor()}).status_code == 403
+    big = "-----BEGIN PGP MESSAGE-----\n\n" + "A" * (app.state.settings.max_message_bytes + 10) + "\n-----END PGP MESSAGE-----"
+    assert a[0].post("/api/drafts", headers=a[1], json={"ciphertext": big}).status_code in (413, 422)
+    assert a[0].get(f"/api/drafts/{uuid.uuid4()}").status_code == 404
+    assert a[0].get("/api/drafts/not-a-uuid").status_code == 422
+    from tests.conftest import new_client as nc
+    assert nc(app).get("/api/drafts").status_code == 401
+
+
+def test_draft_limit_and_account_deletion_removes_drafts(trio, app):
+    from app.models import Draft
+    a = trio["alice"]
+    app.state.settings.max_drafts_per_user = 2
+    for i in range(2):
+        assert a[0].post("/api/drafts", headers=a[1], json={"ciphertext": armor(str(i))}).status_code == 201
+    assert a[0].post("/api/drafts", headers=a[1], json={"ciphertext": armor("3")}).status_code == 409
+    with app.state.session_factory() as db:
+        assert db.query(Draft).count() == 2
+    r = a[0].post("/api/account/delete", headers=a[1], json={"password": "correct horse 7 battery"})
+    assert r.status_code in (204, 200), r.text
+    with app.state.session_factory() as db:
+        assert db.query(Draft).count() == 0

@@ -62,8 +62,10 @@
     state.csrf = me.csrf_token; state.username = me.username; state.unlocked = []; keyCache = {}; recipCache = {}; emit();
     return me;
   }
-  async function login(username, password) {
-    var me = await request('POST', '/api/auth/login', { username: username, password: password });
+  async function login(username, password, totp) {
+    var payload = { username: username, password: password };
+    if (totp) { payload.totp = totp; }
+    var me = await request('POST', '/api/auth/login', payload);
     state.csrf = me.csrf_token; state.username = me.username; state.unlocked = []; keyCache = {}; recipCache = {}; emit();
     return me;
   }
@@ -183,6 +185,22 @@
     };
   }
 
+  // ---- drafts ---------------------------------------------------------------------------------------------
+  // A draft is encrypted and signed in this browser to your own key only. The server stores it as an opaque blob and cannot see recipients or text.
+  async function saveDraft(id, fields) {
+    var me = await identity();
+    var armored = await C.encryptObject({ signingKey: me.signer, publics: [me.publicKey],
+      object: { v: 1, kind: 'draft', to: String(fields.to || ''), subject: String(fields.subject || ''), body: String(fields.body || ''), saved: Date.now() } });
+    return id ? request('PUT', '/api/drafts/' + id, { ciphertext: armored }) : request('POST', '/api/drafts', { ciphertext: armored });
+  }
+  async function openDraft(item) {
+    var me = await identity();
+    var out = await C.decryptObject({ armored: item.ciphertext, keys: state.unlocked, senderPublics: [me.publicKey] });
+    var o = out.object;
+    if (out.signature !== 'valid' || o.kind !== 'draft') { throw new Error('This draft was not written by your key.'); }
+    return { id: item.id, to: String(o.to || ''), subject: String(o.subject || ''), body: String(o.body || ''), saved: o.saved || null, updatedAt: item.updated_at };
+  }
+
   // ---- helpers for chat -------------------------------------------------------------------------------------
   // Your signing key and public key, checked against the fingerprint the server holds.
   async function identity() {
@@ -230,6 +248,9 @@
     onChange: function (f) { listeners.push(f); return function () { listeners = listeners.filter(function (x) { return x !== f; }); }; },
     getMyKey: getMyKey, putMyKey: putMyKey, deleteServerBackup: deleteServerBackup, fetchServerBackup: fetchServerBackup,
     fetchVerifiedKey: fetchVerifiedKey, contacts: contacts, markVerified: markVerified,
+    saveDraft: saveDraft, openDraft: openDraft,
+    listDrafts: function () { return request('GET', '/api/drafts'); }, getDraft: function (id) { return request('GET', '/api/drafts/' + id); },
+    deleteDraft: function (id) { return request('DELETE', '/api/drafts/' + id); },
     send: send, open: open, list: list, identity: identity, recipientKeys: recipientKeys, senderKey: senderKey,
     del: function (folder, id) { return request('DELETE', '/api/mailbox/' + folder + '/' + id); },
     setRead: function (id, v) { return request('POST', '/api/mailbox/inbox/' + id + '/read', { is_read: v }); },

@@ -485,3 +485,60 @@ def test_simultaneous_retries_create_one_message(app, trio):
     assert {r.status_code for r in results} == {201}
     assert len({r.json()["id"] for r in results}) == 1
     assert len(b.get(f"/{chat['id']}/messages").json()["items"]) == 1
+
+
+def test_idle_long_poll_rechecks_at_the_configured_interval(app, trio, monkeypatch):
+    from app.services import chat as chat_svc
+    a, b, _ = trio
+    cursor = b.get("").json()["cursor"]
+    calls = []
+    real = chat_svc.list_chats
+    monkeypatch.setattr(chat_svc, "list_chats", lambda *x, **k: (calls.append(1), real(*x, **k))[1])
+    app.state.settings.chat_poll_recheck_seconds = 1.0
+    b.get("?after=" + cursor + "&wait=3")
+    fast = len(calls)
+    calls.clear()
+    app.state.settings.chat_poll_recheck_seconds = 30.0
+    b.get("?after=" + cursor + "&wait=3")
+    assert fast >= 3 and len(calls) == 2          # at start and once at the deadline, none while idle in between
+
+
+def test_a_message_sent_through_one_process_wakes_a_long_poll_held_by_another(settings, app, trio):
+    """PostgreSQL only: two app instances on one database. The poller's recheck is far longer than the assertion, so only the notification can wake it."""
+    import os
+    import threading
+    import time as _t
+
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from tests.conftest import PW
+    if not os.environ.get("TORMAIL_TEST_DATABASE_URL"):
+        pytest.skip("needs PostgreSQL (LISTEN/NOTIFY)")
+    a, b, _ = trio
+    chat = direct(a, b)
+    other = create_app(settings)                       # a second "process"
+    other.state.settings.chat_poll_recheck_seconds = 30.0
+    cl = TestClient(other)
+    r = cl.post("/api/auth/login", json={"username": "bobby", "password": PW})
+    assert r.status_code == 200
+    cursor = cl.get("/api/chats").json()["cursor"]
+    got = {}
+
+    def poll():
+        t0 = _t.time()
+        got["items"] = cl.get("/api/chats?after=" + cursor + "&wait=20").json()["items"]
+        got["took"] = _t.time() - t0
+
+    th = threading.Thread(target=poll)
+    th.start()
+    deadline = _t.time() + 10
+    while not other.state.chat_bus.healthy and _t.time() < deadline:      # listener connects after the first long poll starts
+        _t.sleep(0.1)
+    assert other.state.chat_bus.healthy
+    _t.sleep(0.5)
+    say(a, chat, "hello across processes")
+    th.join(15)
+    other.state.chat_bus.stop()
+    assert got["items"] and got["took"] < 8, got

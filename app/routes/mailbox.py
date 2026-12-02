@@ -116,3 +116,52 @@ def delete_message(folder: Folder, message_id: uuid.UUID, auth: AuthContext = De
         return {"result": svc.delete_message(db, auth.user, folder, message_id)}
     except svc.NotFound:
         raise _nf() from None
+
+
+# ---- drafts (ciphertext encrypted to the author's own key; see services/mailbox.py) --------------------
+
+
+class DraftIn(Strict):
+    ciphertext: str = Field(max_length=700_000)
+
+
+@router.get("/drafts")
+def list_drafts(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    return svc.list_drafts(db, auth.user)
+
+
+@router.get("/drafts/{draft_id}")
+def get_draft(draft_id: uuid.UUID, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    try:
+        return svc.get_draft(db, auth.user, draft_id)
+    except svc.NotFound:
+        raise _nf() from None
+
+
+@router.post("/drafts", status_code=201)
+def create_draft(body: DraftIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        return svc.create_draft(db, request.app.state.settings, auth.user, body.ciphertext)
+    except svc.InvalidMessage as e:
+        raise HTTPException(422, str(e)) from None
+    except svc.TooManyDrafts:
+        raise HTTPException(409, "You have too many drafts. Delete some first.") from None
+
+
+@router.put("/drafts/{draft_id}")
+def update_draft(draft_id: uuid.UUID, body: DraftIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        return svc.update_draft(db, request.app.state.settings, auth.user, draft_id, body.ciphertext)
+    except svc.InvalidMessage as e:
+        raise HTTPException(422, str(e)) from None
+    except svc.NotFound:
+        raise _nf() from None
+
+
+@router.delete("/drafts/{draft_id}", status_code=204)
+def delete_draft(draft_id: uuid.UUID, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> Response:
+    try:
+        svc.delete_draft(db, auth.user, draft_id)
+    except svc.NotFound:
+        raise _nf() from None
+    return Response(status_code=204)

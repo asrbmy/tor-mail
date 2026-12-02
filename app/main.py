@@ -22,6 +22,7 @@ from app.metrics import Metrics, MetricsMiddleware
 from app.routes import account, admin, auth, chats, health, keys, mailbox, pages
 from app.services import admin as admin_svc
 from app.security.headers import STATIC_HEADERS, BodySizeLimitMiddleware, SecurityHeadersMiddleware, StaticOnlyGzip
+from app.services.bus import ChatBus
 from app.security.passwords import AuthBusy, PasswordService
 
 log = logging.getLogger("tormail")
@@ -42,6 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for events in list(app_.state.chat_waiters.values()):
             for ev in list(events):
                 ev.set()
+        app_.state.chat_bus.stop()
         app_.state.engine.dispose()
 
     app = FastAPI(
@@ -62,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secret = settings.secret_key.encode() if settings.secret_key else secrets.token_bytes(32)
     app.state.passwords = PasswordService(settings)
     app.state.chat_waiters = {}   # user id -> events of open long-poll requests (in-process wake-ups)
+    app.state.chat_bus = ChatBus(settings.database_url, app.state.session_factory, app.state.chat_waiters)   # cross-process wake-ups on PostgreSQL
 
     if not settings.cookie_secure:
         log.warning("event=insecure_config detail=cookie_secure_disabled")

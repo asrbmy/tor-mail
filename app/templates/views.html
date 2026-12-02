@@ -53,6 +53,8 @@
     <input id="login-user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
     <label for="login-pass">Password</label>
     <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+    <div data-role="mfa" hidden><label for="login-code">Authenticator code</label>
+    <input id="login-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9 ]*"></div>
     <button type="submit">Sign in</button>
   </form>
   <p>New here? <a href="/register" data-link>Create an account</a>.</p>
@@ -128,10 +130,20 @@
       <p data-role="keychange-text"></p>
       <label class="check"><input type="checkbox" data-role="keychange-ok"> I verified the new key with this person through another channel, or I accept the risk.</label>
     </div>
-    <button type="submit" data-role="send">Encrypt and send</button>
+    <p class="row"><button type="submit" data-role="send">Encrypt and send</button>
+    <button type="button" class="secondary" data-role="save">Save draft</button>
+    <button type="button" class="secondary" data-role="discard" hidden>Discard draft</button></p>
   </form>
   <p class="hint">Subject and message are encrypted in your browser to the recipients' keys (and yours, so you can read your Sent folder).
     The server still sees who you write to, when, and the size.</p>
+</section></template>
+
+<template id="v-drafts"><section>
+  <h1 tabindex="-1">Drafts</h1>
+  <p class="hint">Drafts are encrypted in your browser to your own key before they are saved. The server cannot read them; unlock your key to see them.</p>
+  <div data-role="unlock"></div>
+  <p class="state" data-role="empty" hidden>No saved drafts.</p>
+  <ul class="msglist" data-role="list"></ul>
 </section></template>
 
 <template id="v-message"><article>
@@ -571,6 +583,7 @@
       <h2 id="admin-dlg-title" data-role="dlgtitle"></h2>
       <p data-role="dlgtext"></p>
       <div data-role="dlgtyped" hidden><label for="admin-dlg-typed" data-role="dlgtypedlabel"></label><input id="admin-dlg-typed" autocomplete="off" maxlength="64"></div>
+      <div data-role="dlgpw" hidden><label for="admin-dlg-pw">Your password, to confirm it is you</label><input id="admin-dlg-pw" type="password" autocomplete="current-password" maxlength="256"></div>
       <p class="row"><button class="button small" value="cancel" data-role="dlgcancel" type="button">Cancel</button>
       <button class="button small danger" data-role="dlgok" type="submit" value="ok">Confirm</button></p>
     </form>

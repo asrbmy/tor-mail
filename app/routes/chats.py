@@ -18,7 +18,6 @@ from app.services import chat as svc
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
 MAX_WAITERS_PER_USER = 4
-POLL_RECHECK_SECONDS = 5      # also covers multi-process deployments, where in-process wake-ups do not cross workers
 
 
 class NewChatIn(Strict):
@@ -87,6 +86,7 @@ def _notify(request: Request, user_ids: list[uuid.UUID], full: bool = False) -> 
             if full:
                 ev.full = True
             ev.set()
+    request.app.state.chat_bus.publish(user_ids, full)          # other processes (PostgreSQL only; a no-op otherwise)
 
 
 def _after(value: str | None) -> datetime | None:
@@ -142,11 +142,12 @@ async def updates(request: Request, after: str | None = Query(None, max_length=4
     ev = asyncio.Event()
     mine.add(ev)
     loop = asyncio.get_running_loop()
+    st.chat_bus.ensure_started(loop)
     deadline = loop.time() + wait
     try:
         while loop.time() < deadline and not st.shutting_down:
             try:
-                await asyncio.wait_for(ev.wait(), min(POLL_RECHECK_SECONDS, max(0.1, deadline - loop.time())))
+                await asyncio.wait_for(ev.wait(), min(max(st.settings.chat_poll_recheck_seconds, 30.0) if st.chat_bus.healthy else st.settings.chat_poll_recheck_seconds, max(0.1, deadline - loop.time())))
             except asyncio.TimeoutError:
                 pass
             ev.clear()

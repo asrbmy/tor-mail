@@ -14,7 +14,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Folder, Message, MessageRecipient, User, utcnow
+from app.models import Draft, Folder, Message, MessageRecipient, User, utcnow
 from app.models import UserKey
 from app.security import policy, ratelimit
 
@@ -370,3 +370,58 @@ def purge_trash(db: Session, settings: Settings, now: datetime | None = None) ->
         _collect_garbage(db, mid)
     db.commit()
     return len(old)
+
+
+# ---- drafts --------------------------------------------------------------------------------------
+# A draft is an armored OpenPGP message the browser encrypted to the author's own key. It is validated like any message (so plaintext
+# is refused) and is only ever returned to its owner. Nothing about recipients or subject is visible to the server.
+
+
+class TooManyDrafts(Exception):
+    pass
+
+
+def _draft(db: Session, user: User, draft_id: uuid.UUID) -> Draft:
+    row = db.get(Draft, draft_id)
+    if row is None or row.user_id != user.id:           # someone else's draft looks exactly like a missing one
+        raise NotFound
+    return row
+
+
+def _draft_view(row: Draft, with_body: bool = True) -> dict:
+    out = {"id": str(row.id), "updated_at": _iso(row.updated_at), "size": row.size_bytes}
+    if with_body:
+        out["ciphertext"] = row.ciphertext.decode()
+    return out
+
+
+def list_drafts(db: Session, user: User, limit: int = 100) -> dict:
+    rows = db.scalars(select(Draft).where(Draft.user_id == user.id).order_by(Draft.updated_at.desc()).limit(min(limit, 100))).all()
+    return {"items": [_draft_view(r) for r in rows]}
+
+
+def get_draft(db: Session, user: User, draft_id: uuid.UUID) -> dict:
+    return _draft_view(_draft(db, user, draft_id))
+
+
+def create_draft(db: Session, settings: Settings, user: User, ciphertext: str, now: datetime | None = None) -> dict:
+    raw = validate_ciphertext(ciphertext, settings)
+    if db.scalar(select(func.count()).select_from(Draft).where(Draft.user_id == user.id)) >= settings.max_drafts_per_user:
+        raise TooManyDrafts
+    row = Draft(user_id=user.id, ciphertext=raw, size_bytes=len(raw), updated_at=now or utcnow())
+    db.add(row)
+    db.commit()
+    return _draft_view(row, with_body=False)
+
+
+def update_draft(db: Session, settings: Settings, user: User, draft_id: uuid.UUID, ciphertext: str, now: datetime | None = None) -> dict:
+    raw = validate_ciphertext(ciphertext, settings)
+    row = _draft(db, user, draft_id)
+    row.ciphertext, row.size_bytes, row.updated_at = raw, len(raw), now or utcnow()
+    db.commit()
+    return _draft_view(row, with_body=False)
+
+
+def delete_draft(db: Session, user: User, draft_id: uuid.UUID) -> None:
+    db.delete(_draft(db, user, draft_id))
+    db.commit()

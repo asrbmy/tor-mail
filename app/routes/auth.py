@@ -32,6 +32,7 @@ class RegisterIn(Strict):
 class LoginIn(Strict):
     username: str = Field(max_length=64)
     password: str = Field(max_length=policy.MAX_PASSWORD)
+    totp: str | None = Field(default=None, max_length=12)       # only asked for accounts that have an authenticator enrolled
 
 
 def set_session_cookie(response: Response, settings: Settings, token: str) -> None:
@@ -82,7 +83,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     st = request.app.state
     old = request.cookies.get(cookie_name(st.settings))
     try:
-        user, token, session = svc.login(db, st.settings, st.secret, st.passwords, body.username, body.password)
+        user, token, session = svc.login(db, st.settings, st.secret, st.passwords, body.username, body.password, totp=body.totp)
+    except svc.MfaRequired:
+        raise HTTPException(401, "mfa_required") from None
     except svc.InvalidCredentials:
         raise HTTPException(401, "Invalid username or password") from None
     except svc.Suspended:

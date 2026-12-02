@@ -50,19 +50,20 @@
       var tabs = role(node, 'tabs'), panel = role(node, 'panel'), dlg = role(node, 'dialog');
       role(node, 'whoami').textContent = 'Signed in as ' + me.username + ', role: ' + (ROLE_NAMES[me.role] || me.role) + '. Your role decides which sections appear; the server checks it again on every request.';
 
-      function confirmDialog(title, text, typedWord, okLabel) {
+      function confirmDialog(title, text, typedWord, okLabel, askPassword) {
         return new Promise(function (resolve) {
           role(node, 'dlgtitle').textContent = title; role(node, 'dlgtext').textContent = text;
           var box = role(node, 'dlgtyped'), input = node.querySelector('#admin-dlg-typed'), ok = role(node, 'dlgok'), cancel = role(node, 'dlgcancel');
           box.hidden = !typedWord; input.value = '';
+          var pwBox = role(node, 'dlgpw'), pw = node.querySelector('#admin-dlg-pw'); pwBox.hidden = !askPassword; pw.value = '';
           role(node, 'dlgtypedlabel').textContent = typedWord ? 'Type ' + typedWord + ' to confirm' : '';
-          ok.textContent = okLabel || 'Confirm'; ok.disabled = !!typedWord;
-          function sync() { ok.disabled = !!typedWord && input.value.trim() !== typedWord; }
-          function done(v) { dlg.removeEventListener('close', onClose); input.removeEventListener('input', sync); cancel.removeEventListener('click', onCancel); if (dlg.open) { dlg.close(); } resolve(v); }
-          function onClose() { done(dlg.returnValue === 'ok' ? (typedWord ? input.value.trim() : true) : false); }
+          ok.textContent = okLabel || 'Confirm'; ok.disabled = !!typedWord || !!askPassword;
+          function sync() { ok.disabled = (!!typedWord && input.value.trim() !== typedWord) || (!!askPassword && !pw.value); }
+          function done(v) { dlg.removeEventListener('close', onClose); input.removeEventListener('input', sync); pw.removeEventListener('input', sync); cancel.removeEventListener('click', onCancel); if (dlg.open) { dlg.close(); } resolve(v); }
+          function onClose() { done(dlg.returnValue === 'ok' ? { typed: input.value.trim(), password: pw.value } : false); }
           function onCancel() { dlg.returnValue = 'cancel'; done(false); }
-          input.addEventListener('input', sync); cancel.addEventListener('click', onCancel); dlg.addEventListener('close', onClose);
-          dlg.returnValue = ''; dlg.showModal(); (typedWord ? input : cancel).focus();
+          input.addEventListener('input', sync); pw.addEventListener('input', sync); cancel.addEventListener('click', onCancel); dlg.addEventListener('close', onClose);
+          dlg.returnValue = ''; dlg.showModal(); (typedWord ? input : askPassword ? pw : cancel).focus();
         });
       }
 
@@ -146,9 +147,9 @@
             }
             if (perms.indexOf('users.delete') >= 0 && !d.role) {
               var del = button('Delete account', 'danger', async function () {
-                var typed = await confirmDialog('Delete ' + d.username + ' permanently?', 'Removes the account, keys, sessions, folders and mailbox. Messages they sent remain as encrypted data in other people\'s mailboxes and chats with the sender cleared. This cannot be undone.', d.username, 'Delete permanently');
+                var typed = await confirmDialog('Delete ' + d.username + ' permanently?', 'Removes the account, keys, sessions, folders and mailbox. Messages they sent remain as encrypted data in other people\'s mailboxes and chats with the sender cleared. This cannot be undone.', d.username, 'Delete permanently', true);
                 if (!typed) { return; }
-                await post('/users/' + encodeURIComponent(d.username) + '/delete', { confirm: typed }); say('Account deleted.'); clear(detail); await load();
+                await post('/users/' + encodeURIComponent(d.username) + '/delete', { confirm: typed.typed, password: typed.password }); say('Account deleted.'); clear(detail); await load();
               }); acts.appendChild(del);
             }
             detail.appendChild(acts);
@@ -161,6 +162,7 @@
         security: async function (box) {
           var s = await api('/security'), kinds = {};
           Object.keys(s.last_7d).concat(Object.keys(s.last_24h)).forEach(function (k) { kinds[k] = 1; });
+          (s.alerts || []).forEach(function (a) { var n = state('error', '\u26a0 ' + a.message + ' (' + a.count + ')'); box.appendChild(n); });
           box.appendChild(el('h2', '', 'Last 24 hours / 7 days'));
           var items = Object.keys(kinds).sort().map(function (k) { return [nice(k), (s.last_24h[k] || 0) + ' / ' + (s.last_7d[k] || 0), ''] ; });
           box.appendChild(items.length ? tiles(items) : state('empty', 'No security events recorded yet.'));
@@ -242,8 +244,9 @@
           box.appendChild(table('Administrators', ['Username', 'Role', 'Last sign-in', ''], d.items.map(function (a) {
             var cell = el('span');
             if (a.username !== me.username) { var b = button('Remove role', 'danger', async function () {
-              if (!await confirmDialog('Remove ' + a.username + ' as administrator?', 'The account stays; it loses all administrator access.', a.username, 'Remove role')) { return; }
-              await post('/admins/' + encodeURIComponent(a.username) + '/remove'); say('Administrator role removed.'); show('admins'); }); b.setAttribute('aria-label', 'Remove role from ' + a.username); cell.appendChild(b); }
+              var ok = await confirmDialog('Remove ' + a.username + ' as administrator?', 'The account stays; it loses all administrator access.', a.username, 'Remove role', true);
+              if (!ok) { return; }
+              await post('/admins/' + encodeURIComponent(a.username) + '/remove', { password: ok.password }); say('Administrator role removed.'); show('admins'); }); b.setAttribute('aria-label', 'Remove role from ' + a.username); cell.appendChild(b); }
             return [a.username, ROLE_NAMES[a.role] || a.role, a.last_login_at ? h.fmt(a.last_login_at) : 'never', cell];
           }), 'No administrators.'));
         }

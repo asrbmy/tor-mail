@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     argon2_time_cost: int = Field(default=3, ge=1)
     argon2_memory_kib: int = Field(default=65536, ge=8)
     argon2_parallelism: int = Field(default=2, ge=1)
+    require_admin_mfa: bool = False        # when true, an administrator without an enrolled authenticator gets no access to /api/admin
+    chat_poll_recheck_seconds: float = Field(default=5.0, ge=1, le=60)     # idle long polls re-query this often; raise to 30 with ONE app process (wake-ups are in-process)
     auth_max_concurrent: int = Field(default=4, ge=1, le=64)               # password hashes running at once (each uses argon2_memory_kib)
     auth_queue_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60)   # how long a login waits for a slot before 503
 
@@ -68,6 +70,7 @@ class Settings(BaseSettings):
     chat_blobs_per_day: int = Field(default=100, ge=1)
     chat_new_per_hour: int = Field(default=30, ge=1)
     chat_user_blob_quota_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)   # stored attachments per account
+    max_drafts_per_user: int = Field(default=50, ge=1, le=500)
     mail_user_sent_quota_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)  # stored sent mail per account
 
     # Lets users store a passphrase-encrypted copy of their private key on the server. Off by default: anyone with the

@@ -12,12 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Folder, Message, MessageRecipient, User, UserSession, utcnow
+from app.models import Draft, Folder, Message, MessageRecipient, User, UserSession, utcnow
 from app.models.mail import FOLDER_KINDS
 from app.services import admin as admin_svc
 from app.services import audit
 from app.services import chat as chat_service
-from app.security import policy, pow as powmod, ratelimit
+from app.security import policy, pow as powmod, ratelimit, totp as totp_mod
 from app.security.passwords import PasswordService
 
 log = logging.getLogger("tormail.auth")
@@ -45,6 +45,10 @@ class InvalidCredentials(AuthError):
 
 
 class PowRejected(AuthError):
+    pass
+
+
+class MfaRequired(AuthError):
     pass
 
 
@@ -138,14 +142,38 @@ def verify_user_password(
     return user
 
 
+def _check_totp(db: Session, settings: Settings, secret: bytes, user: User, code: str | None, now: datetime) -> None:
+    """Second factor, asked only after the password was right. Wrong codes are throttled on their own counter: the password check
+    above clears the password counter on success, which would otherwise let someone with the password guess codes without limit."""
+    key = ratelimit.user_key(secret, "mfafail", user.username)
+    wait = ratelimit.lock_remaining(db, key, settings.login_lock_threshold, now)
+    if wait:
+        db.commit()
+        raise RateLimited(wait)
+    if not code:
+        raise MfaRequired
+    step = totp_mod.verify(user.totp_secret, code, now.replace(tzinfo=timezone.utc).timestamp(), user.totp_last_step)
+    if step is None:
+        ratelimit.record_failure(db, key, now)
+        admin_svc.record(db, "login_failed", "", now)
+        if user.is_admin:
+            audit.write(db, user.username, user.admin_role or "owner", "admin_login_failed", user.username, "failed", "second factor", now)
+        db.commit()
+        raise InvalidCredentials
+    ratelimit.reset(db, key)
+    user.totp_last_step = step
+
+
 def login(
     db: Session, settings: Settings, secret: bytes, pw: PasswordService,
-    username: str, password: str, now: datetime | None = None,
+    username: str, password: str, now: datetime | None = None, totp: str | None = None,
 ) -> tuple[User, str, UserSession]:
     now = now or utcnow()
     user = verify_user_password(db, settings, secret, pw, username, password, now)
     if user.suspended_at is not None:               # only said after the password was right, so it reveals nothing to a guesser
         raise Suspended
+    if user.totp_secret:
+        _check_totp(db, settings, secret, user, totp, now)
     user.last_login_at = now
     if user.is_admin:
         audit.write(db, user.username, user.admin_role or "owner", "admin_login", user.username, "ok", "", now)
@@ -244,6 +272,7 @@ def purge_account(db: Session, uid) -> None:
     sender reference cleared; chat messages and attachments it sent stay in the chats, sender cleared. Messages left with no
     sender and no recipients are deleted. Nothing is decrypted or re-encrypted: the service cannot."""
     chat_service.on_account_deleted(db, uid)
+    db.execute(delete(Draft).where(Draft.user_id == uid))
     db.execute(delete(MessageRecipient).where(MessageRecipient.recipient_id == uid))
     db.execute(update(Message).where(Message.sender_id == uid).values(sender_id=None))
     orphans = ~select(MessageRecipient.message_id).where(MessageRecipient.message_id == Message.id).exists()

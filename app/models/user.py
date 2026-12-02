@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, Uuid, text
+from sqlalchemy import Integer, Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow
@@ -21,6 +21,8 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=text("false"))
     admin_role: Mapped[str | None] = mapped_column(String(16), nullable=True)      # owner | security | support | operator; set only from the server command line
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    totp_secret: Mapped[str | None] = mapped_column(String(32), nullable=True)      # administrator sign-in code secret; set only from the server command line
+    totp_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)      # newest accepted time step (a code works once)
 
 
 class UserKey(Base):

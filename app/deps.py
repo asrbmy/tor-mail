@@ -60,11 +60,13 @@ def require_csrf(request: Request, auth: AuthContext = Depends(current_auth)) ->
     return auth
 
 
-def require_admin(auth: AuthContext = Depends(current_auth)) -> AuthContext:
+def require_admin(request: Request, auth: AuthContext = Depends(current_auth)) -> AuthContext:
     """Any administrator. The role is a database flag that only the server's command line can set. It grants the admin API
     and nothing else: chat and mail endpoints still check membership and ownership exactly as for anyone else."""
     if not auth.user.is_admin:
         raise HTTPException(status_code=404, detail="Not found")        # 404 so the existence of the admin area is not advertised
+    if request.app.state.settings.require_admin_mfa and not auth.user.totp_secret:
+        raise HTTPException(status_code=403, detail="Administrator access requires an authenticator. Ask the server operator to enrol one.")
     return auth
 
 

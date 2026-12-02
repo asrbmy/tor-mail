@@ -42,3 +42,7 @@ Only the newest signed release (`vX.Y.Z` tag) receives fixes. Run the updater (`
 ## What we do not claim
 Tor-Mail does not make anyone completely anonymous and is not unhackable. A server operator who controls the
 JavaScript delivered to browsers can defeat browser-side encryption. See `THREAT_MODEL.md` section 9.
+
+
+## Drafts
+A draft is an OpenPGP message the browser encrypts and signs to the author's own key; the server stores it as an opaque blob tied to the owner, with its size and last-saved time, and returns it only to that owner (another account gets the same 404 as for a missing draft). Recipients, subject and text are inside the ciphertext. Limits: 50 drafts per account (configurable), the same maximum size as a message, plaintext is refused by the same armour check as sent mail (a structural check, not proof of encryption). Drafts are deleted when sent, discarded, or when the account is deleted. Drafts are not searchable on the server.
