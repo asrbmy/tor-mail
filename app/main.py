@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,7 +20,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import Settings, get_settings
 from app.database import make_engine
 from app.metrics import Metrics, MetricsMiddleware
-from app.routes import account, admin, auth, chats, health, keys, mailbox, pages
+from app.routes import account, admin, auth, chats, federation, health, keys, mailbox, pages
 from app.services import admin as admin_svc
 from app.security.headers import STATIC_HEADERS, BodySizeLimitMiddleware, SecurityHeadersMiddleware, StaticOnlyGzip
 from app.services.bus import ChatBus
@@ -30,6 +31,26 @@ log = logging.getLogger("tormail")
 BASE_DIR = Path(__file__).parent
 
 
+def _federation_worker(app_: FastAPI, stop: threading.Event) -> None:
+    """Background delivery loop. Runs only when federation is enabled; one failing cycle never stops it."""
+    from app.federation import outbox
+    st = app_.state
+    while not stop.wait(st.settings.federation_worker_interval_seconds):
+        try:
+            outbox.run_cycle(st.session_factory, st.settings, st.federation_identity, st.federation_transport)
+        except Exception:  # noqa: BLE001
+            log.error("event=federation_cycle_error")
+
+
+def _load_federation_identity(settings: Settings):
+    if not settings.federation_enabled:
+        return None
+    from app.federation.address import normalize_onion
+    from app.federation.identity import ServerIdentity
+    normalize_onion(settings.federation_onion)          # refuses to start with a missing or invalid own address
+    return ServerIdentity.load(settings.federation_key_path)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
 
@@ -37,7 +58,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     docs_enabled = settings.env != "production"
     @asynccontextmanager
     async def lifespan(app_: FastAPI):
+        stop_worker = threading.Event()
+        worker = None
+        if app_.state.federation_identity is not None:
+            worker = threading.Thread(target=_federation_worker, args=(app_, stop_worker), name="federation-worker", daemon=True)
+            worker.start()
+            app_.state.federation_worker = worker
         yield
+        stop_worker.set()
+        if worker is not None:
+            worker.join(timeout=5)
+        if app_.state.federation_transport is not None:
+            app_.state.federation_transport.close()
         # Graceful shutdown: tell readiness probes, release every long-poll request so connections close cleanly, close the pool.
         app_.state.shutting_down = True
         for events in list(app_.state.chat_waiters.values()):
@@ -56,6 +88,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = make_engine(settings.database_url, settings)
     app.state.shutting_down = False
+    app.state.federation_identity = _load_federation_identity(settings)
+    app.state.federation_transport = None
+    app.state.federation_worker = None
+    if app.state.federation_identity is not None:
+        from app.federation.transport import TorTransport
+        app.state.federation_transport = TorTransport(settings.federation_socks_proxy, settings.federation_request_timeout_seconds)
     app.state.started_at = time.time()
     app.state.metrics = Metrics()
     last_event: dict[str, float] = {}
@@ -120,7 +158,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(MetricsMiddleware, metrics=app.state.metrics, on_rate_limited=rate_limited)
     blob_path = re.compile(r"^/api/chats/[0-9a-fA-F-]{36}/blobs$")
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes,
-                       overrides=[(blob_path, settings.chat_max_blob_bytes + 1024)])
+                       overrides=[(blob_path, settings.chat_max_blob_bytes + 1024),
+                                  (re.compile(r"^/federation/v1/blobs/[0-9a-fA-F-]{36}$"), settings.chat_max_blob_bytes + 1024)])
     app.add_middleware(SecurityHeadersMiddleware)
 
     app.include_router(health.router)
@@ -130,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(keys.router)
     app.include_router(chats.router)
     app.include_router(admin.router)
+    app.include_router(federation.router)
     app.include_router(pages.router)
     app.state.assets = pages.asset_manifest()   # static files are fixed for the life of the process
     app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")

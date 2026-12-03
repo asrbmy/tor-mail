@@ -141,3 +141,46 @@ def test_drafts_are_saved_encrypted_reopened_sent_and_removed(make, tmp_path, se
     b.page.evaluate("window.TorMail.session()")
     open_box(b, "/inbox")
     assert subjects(b.page) == ["secret plan"]
+
+
+def test_spam_and_important_views(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    for s in ("keep", "junk"):
+        send_mail(a, "bobby", s)
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["junk", "keep"]
+    b.page.click(".msg:has([data-role=subject]:text-is('junk')) [data-act=spam]")
+    wait(b.page, "document.querySelectorAll('.msg').length === 1")
+    b.page.click(".msg:has([data-role=subject]:text-is('keep')) [data-act=important]")
+    open_box(b, "/spam")
+    assert subjects(b.page) == ["junk"]
+    open_box(b, "/important")
+    assert subjects(b.page) == ["keep"]
+    open_box(b, "/spam")
+    b.page.click("[data-act=spam]")                          # "Not spam" inside the Spam view
+    wait(b.page, "document.querySelectorAll('.msg').length === 0")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["junk", "keep"]
+
+
+def test_search_matches_decrypted_subject_and_body_and_stays_in_browser(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    a.page.evaluate("async () => { await window.TorMail.send(['bobby'], 'lunch plans', 'meet at the quokka cafe', {}); }")
+    a.page.evaluate("async () => { await window.TorMail.send(['bobby'], 'invoice', 'nothing to see', {}); }")
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["invoice", "lunch plans"]
+    seen = []
+    b.page.on("request", lambda r: seen.append(r.url + (r.post_data or "")))
+    b.page.fill("#search", "quokka")                        # appears only in an encrypted body
+    wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 1")
+    assert subjects(b.page) == ["lunch plans"]
+    b.page.fill("#search", "INVOICE")                       # case-insensitive subject match
+    wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 1")
+    assert subjects(b.page) == ["invoice"]
+    b.page.fill("#search", "zzz-nothing")
+    wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 0")
+    b.page.fill("#search", "")
+    wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 2")
+    assert not [u for u in seen if "quokka" in u.lower() or "zzz-nothing" in u.lower()]

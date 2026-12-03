@@ -374,3 +374,72 @@ def test_draft_limit_and_account_deletion_removes_drafts(trio, app):
     assert r.status_code in (204, 200), r.text
     with app.state.session_factory() as db:
         assert db.query(Draft).count() == 0
+
+
+# ---- important and spam ----------------------------------------------------------------------------
+
+
+def flags(who, mid, **kw):
+    return who[0].post(f"/api/mailbox/inbox/{mid}/flags", headers=who[1], json=kw)
+
+
+def ids(who, folder):
+    return [i["id"] for i in who[0].get(f"/api/mailbox/{folder}").json()["items"]]
+
+
+def test_spam_leaves_inbox_and_unread_counts_and_not_spam_brings_it_back(trio):
+    a, b = trio["alice"], trio["bobby"]
+    mid = send(a, "bobby", "spammy").json() and ids(b, "inbox")[0]
+    send(a, "bobby", "fine")
+    assert b[0].get("/api/summary").json()["inbox_unread"] == 2
+    assert flags(b, mid, spam=True).status_code == 204
+    assert mid not in ids(b, "inbox") and ids(b, "spam") == [mid]
+    assert b[0].get("/api/summary").json()["inbox_unread"] == 1
+    assert inbox(b)["unread"] == 1
+    assert b[0].get(f"/api/mailbox/spam/{mid}").status_code == 200
+    assert flags(b, mid, spam=False).status_code == 204
+    assert mid in ids(b, "inbox") and ids(b, "spam") == []
+    assert b[0].get(f"/api/mailbox/spam/{mid}").status_code == 404           # not in that view any more
+
+
+def test_spam_clears_archive_and_hides_from_other_views(trio):
+    a, b = trio["alice"], trio["bobby"]
+    send(a, "bobby", "x")
+    mid = ids(b, "inbox")[0]
+    assert flags(b, mid, archived=True, starred=True, important=True).status_code == 204
+    assert ids(b, "archive") == ids(b, "starred") == ids(b, "important") == [mid]
+    assert flags(b, mid, spam=True).status_code == 204
+    assert ids(b, "archive") == ids(b, "starred") == ids(b, "important") == [] and ids(b, "spam") == [mid]
+
+
+def test_important_is_a_private_per_reader_view(trio):
+    a, b = trio["alice"], trio["bobby"]
+    send(a, "bobby", "x")
+    mid = ids(b, "inbox")[0]
+    assert ids(b, "important") == []
+    assert flags(b, mid, important=True).status_code == 204
+    assert ids(b, "important") == [mid] and mid in ids(b, "inbox")             # still in the inbox
+    item = b[0].get(f"/api/mailbox/inbox/{mid}").json()
+    assert item["important"] is True and item["spam"] is False
+    assert flags(b, mid, important=False).status_code == 204 and ids(b, "important") == []
+
+
+def test_other_accounts_cannot_flag_or_see_spam_and_important_and_sender_is_not_told(trio):
+    a, b, m = trio["alice"], trio["bobby"], trio["mallory"]
+    send(a, "bobby", "x")
+    mid = ids(b, "inbox")[0]
+    assert flags(m, mid, spam=True).status_code == 404 and flags(m, mid, important=True).status_code == 404
+    flags(b, mid, spam=True)
+    assert m[0].get("/api/mailbox/spam").json()["items"] == []
+    sent = a[0].get("/api/mailbox/sent").json()["items"][0]
+    assert "spam" not in sent and "important" not in sent                        # the sender's view never shows the reader's flags
+
+
+def test_trashing_a_spam_message_works_and_unknown_view_is_rejected(trio):
+    a, b = trio["alice"], trio["bobby"]
+    send(a, "bobby", "x")
+    mid = ids(b, "inbox")[0]
+    flags(b, mid, spam=True)
+    assert b[0].delete(f"/api/mailbox/spam/{mid}", headers=b[1]).status_code == 200
+    assert ids(b, "spam") == [] and ids(b, "trash") == [mid]
+    assert b[0].get("/api/mailbox/junk").status_code == 422

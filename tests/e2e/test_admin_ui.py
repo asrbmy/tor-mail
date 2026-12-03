@@ -35,7 +35,7 @@ def test_operator_page_manages_accounts_and_is_hidden_from_others(make, server, 
     page_text = a.page.inner_text(".admin")
     assert "Registered" in page_text and "Owner" in page_text and "OK (" in page_text
     tabs = a.page.eval_on_selector_all("[role=tab]", "els => els.map(e => e.textContent)")
-    assert tabs == ["Dashboard", "Users", "Security", "Health", "Delivery", "Backups", "Releases", "Audit log", "Administrators"]
+    assert tabs == ["Dashboard", "Users", "Security", "Health", "Delivery", "Backups", "Releases", "Federation", "Audit log", "Administrators"]
     if AXE.exists():
         a.page.evaluate(AXE.read_text())
         res = a.page.evaluate("async () => (await axe.run(document, {runOnly: ['wcag2a','wcag2aa','wcag21aa']})).violations.map(v => v.id + ': ' + v.nodes.map(n => n.target.join(' ')).join(' | '))")
@@ -128,3 +128,34 @@ def test_administrator_with_an_authenticator_signs_in_with_the_code(make, server
     a.page.fill("#login-code", totp._code(secret, int(time.time() // 30)))
     a.page.click("button[type=submit]")
     wait(a.page, "location.pathname !== '/login'", timeout=30000)
+
+
+def test_federation_section_adds_and_approves_a_server_by_fingerprint(make, server):
+    import base64
+    import hashlib
+    from app.federation.identity import ServerIdentity, public_b64
+    a = make("alice")
+    ui_register(a)
+    promote(server, "alice")
+    peer = ServerIdentity.generate()
+    pub = hashlib.sha256(b"peer").digest()
+    onion = base64.b32encode(pub + hashlib.sha3_256(b".onion checksum" + pub + b"\x03").digest()[:2] + b"\x03").decode().lower() + ".onion"
+    a.page.goto(a.base + "/admin")
+    wait(a.page, "document.querySelector('#admintab-federation')")
+    a.page.click("#admintab-federation")
+    wait(a.page, "document.body.textContent.includes('Off on this server')")
+    assert "No remote servers yet" in a.page.inner_text(".admin")
+    a.page.fill("[aria-label='Onion address']", onion)
+    a.page.fill("[aria-label='Public identity key']", public_b64(peer.public_raw))
+    a.page.click("form.inline button[type=submit]")
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    a.page.fill("#admin-dlg-pw", LOGIN_PW)
+    a.page.click("[data-role=dlgok]")
+    wait(a.page, "document.querySelector('.admin table.data tbody td') && document.querySelector('.admin table.data tbody').textContent.includes('pending')")
+    a.page.get_by_role("button", name="Approve", exact=True).click()
+    wait(a.page, "document.querySelector('dialog.confirm').open")
+    assert a.page.is_disabled("[data-role=dlgok]")                              # approval needs the typed fingerprint
+    a.page.fill("#admin-dlg-typed", peer.fingerprint)
+    a.page.fill("#admin-dlg-pw", LOGIN_PW)
+    a.page.click("[data-role=dlgok]")
+    wait(a.page, "document.querySelector('.admin table.data tbody').textContent.includes('trusted')")

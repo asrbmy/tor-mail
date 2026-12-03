@@ -11,6 +11,18 @@ from tests.test_chat import BLOB, CT, direct, group, say, trio  # noqa: F401  (f
 # Every column that can hold text or bytes, and what it is allowed to hold. A new column fails this test until it is
 # classified here, which forces the question "could this ever hold something readable?" at review time.
 CLASSIFIED = {
+    "remote_servers.onion": "peer server onion address", "remote_servers.status": "trust state", "remote_servers.public_key": "peer server public key (not a user key)",
+    "remote_servers.fingerprint": "peer key fingerprint", "remote_servers.note": "operator note about a peer server",
+    "messages.remote_sender": "sender address `name@server.onion` for federated mail (metadata, not content)",
+    "federation_jobs.server": "peer server onion address", "federation_jobs.recipients": "usernames on the peer server (JSON)",
+    "federation_jobs.status": "queue state", "federation_jobs.last_error": "fixed error code", "federation_jobs.results": "per-recipient acknowledgment codes (JSON)",
+    "federation_receipts.sender": "peer server onion address", "federation_receipts.message_id": "remote message id",
+    "federation_receipts.results": "acknowledgment codes (JSON)",
+    "chat_messages.remote_sender": "sender address `name@server.onion` for federated chat (metadata, not content)",
+    "chat_remotes.address": "remote party of a federated direct chat", "chat_remotes.server": "peer server onion address",
+    "federation_blobs_in.sender": "peer server onion address", "federation_blobs_in.blob_id": "attachment id",
+    "federation_blobs_in.data": "opaque OpenPGP ciphertext of an attachment",
+    "federation_nonces.sender": "peer server onion address", "federation_nonces.request_id": "random request id, replay guard",
     "app_settings.key": "operator switch name", "app_settings.value": "operator switch value",
     "chat_blobs.data": "OpenPGP ciphertext (encrypted in the browser)",
     "chat_members.role": "role word",

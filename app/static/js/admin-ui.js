@@ -14,7 +14,7 @@
     var SECTIONS = [
       ['dashboard', 'Dashboard', 'overview'], ['users', 'Users', 'users.view'], ['security', 'Security', 'security.view'], ['health', 'Health', 'health'],
       ['delivery', 'Delivery', 'delivery.view'], ['backups', 'Backups', 'backups.view'], ['releases', 'Releases', 'releases.view'],
-      ['audit', 'Audit log', 'audit.view'], ['admins', 'Administrators', 'admins.view']
+      ['federation', 'Federation', 'federation.view'], ['audit', 'Audit log', 'audit.view'], ['admins', 'Administrators', 'admins.view']
     ];
     var ROLE_NAMES = { owner: 'Owner', security: 'Security administrator', support: 'Support administrator', operator: 'System operator' };
     function nice(k) { return String(k).replace(/_/g, ' '); }
@@ -42,7 +42,7 @@
       });
       return grid;
     }
-    function toneOf(st) { return st === 'ok' ? 'good' : st === 'unknown' ? 'warn' : 'bad'; }
+    function toneOf(st) { return st === 'ok' ? 'good' : (st === 'unknown' || st === 'degraded') ? 'warn' : 'bad'; }
     function button(label, cls, fn) { var b = el('button', 'button small ' + (cls || ''), label); b.type = 'button'; b.addEventListener('click', h.guard(fn)); return b; }
 
     async function viewAdmin() {
@@ -215,6 +215,54 @@
         },
         backups: async function (box) { var d = await api('/backups'); status(box, d.status, 'Last backup'); box.appendChild(el('p', '', d.encryption)); box.appendChild(el('p', '', d.schedule)); box.appendChild(el('p', 'hint', d.manage));
           box.appendChild(el('h2', '', 'History')); box.appendChild(table('Backup history', ['When', 'Result', 'Size', 'Restore verified'], d.history.map(function (r) { return [r.at, r.ok ? 'OK' : 'FAILED', r.bytes != null ? mb(r.bytes) : '', r.restore_verified_at || '']; }), 'No backups recorded yet. The host script writes this history.')); },
+        federation: async function (box) {
+          var d = await api('/federation'), canManage = perms.indexOf('federation.manage') >= 0;
+          box.appendChild(tiles([['Federation', d.enabled ? 'Enabled' : 'Off on this server', d.enabled ? 'good' : 'warn'], ['This server', d.onion || 'not configured'],
+            ['Identity fingerprint', d.identity_fingerprint || 'no key loaded']]));
+          box.appendChild(el('p', 'hint', 'Share your onion address, public identity key and fingerprint with the other operator, and compare their fingerprint with them over a channel you trust before approving. A server that answers at an onion address is never trusted for that reason alone. Federation shows other servers the sender, recipient names, message sizes and times; it does not make anyone anonymous.'));
+          if (d.identity_key) { var k = el('p', 'mono', d.identity_key); k.setAttribute('aria-label', 'This server\'s public identity key'); box.appendChild(k); }
+          box.appendChild(el('h2', '', 'Connected servers'));
+          async function act(srv, verb, title, text, typed, ok) {
+            var r = await confirmDialog(title, text, typed, ok, true); if (!r) { return; }
+            var body = { password: r.password }; if (verb === 'approve') { body.fingerprint = r.typed; }
+            await post('/federation/servers/' + encodeURIComponent(srv.onion) + '/' + verb, body); say('Done.'); await show('federation');
+          }
+          box.appendChild(table('Remote servers', ['Server', 'Status', 'Identity fingerprint', 'Waiting / sent / failed', 'Actions'], d.servers.map(function (x) {
+            var a = el('span', 'actions');
+            if (canManage) {
+              if (x.status === 'pending') { a.appendChild(button('Approve', '', function () { return act(x, 'approve', 'Approve ' + x.onion + '?', 'Only approve after comparing this fingerprint with the other operator over a channel you trust. Type it to confirm.', x.identity_fingerprint, 'Approve'); })); }
+              if (x.status !== 'blocked') { a.appendChild(button('Block', 'danger', function () { return act(x, 'block', 'Block ' + x.onion + '?', 'No messages are sent to or accepted from this server.', '', 'Block'); })); }
+              if (x.status === 'trusted') { a.appendChild(button('Revoke trust', 'danger', function () { return act(x, 'revoke', 'Revoke trust in ' + x.onion + '?', 'Immediate. To trust it again you must add it with a freshly verified key.', '', 'Revoke'); })); }
+            }
+            return [x.onion, nice(x.status), x.identity_fingerprint, x.queued + ' / ' + x.delivered + ' / ' + x.dead, a];
+          }), 'No remote servers yet.'));
+          if (canManage) {
+            box.appendChild(el('h2', '', 'Add a server'));
+            var f = el('form', 'inline'), o = el('input'), kk = el('input'), n = el('input');
+            o.placeholder = 'Onion address (xxxx.onion)'; o.setAttribute('aria-label', 'Onion address'); o.maxLength = 100; o.required = true;
+            kk.placeholder = 'Public identity key'; kk.setAttribute('aria-label', 'Public identity key'); kk.maxLength = 64; kk.required = true;
+            n.placeholder = 'Note (optional)'; n.setAttribute('aria-label', 'Note'); n.maxLength = 120;
+            var go = el('button', 'button small', 'Add'); go.type = 'submit'; f.appendChild(o); f.appendChild(kk); f.appendChild(n); f.appendChild(go); box.appendChild(f);
+            f.addEventListener('submit', h.guard(async function () {
+              var r = await confirmDialog('Add ' + o.value.trim() + '?', 'It starts as pending and cannot send or receive until you approve it.', '', 'Add', true); if (!r) { return; }
+              var res = await post('/federation/servers', { onion: o.value.trim(), public_key: kk.value.trim(), note: n.value.trim(), password: r.password });
+              say('Added. Compare the fingerprint ' + res.identity_fingerprint + ' with the other operator, then approve.'); await show('federation');
+            }));
+          }
+          box.appendChild(el('h2', '', 'Delivery queue'));
+          var jobs = await api('/federation/jobs?limit=50');
+          if (canManage && jobs.jobs.some(function (j) { return j.status === 'dead'; })) {
+            var bar = el('div', 'actions');
+            [['Retry failed', 'retry', 'Retry all failed deliveries?', 'They get a fresh set of attempts.'], ['Forget failed', 'purge', 'Forget all failed deliveries?', 'They will not be sent. The senders keep their own copies.']].forEach(function (c) {
+              bar.appendChild(button(c[0], c[1] === 'purge' ? 'danger' : '', async function () {
+                var r = await confirmDialog(c[2], c[3], '', c[0], true); if (!r) { return; }
+                await post('/federation/jobs/' + c[1], { password: r.password }); say('Done.'); await show('federation');
+              }));
+            });
+            box.appendChild(bar);
+          }
+          box.appendChild(table('Recent delivery jobs', ['Server', 'State', 'Attempts', 'Last error', 'Next attempt'], jobs.jobs.map(function (j) { return [j.server, nice(j.status), j.attempts, j.last_error ? nice(j.last_error) : '', j.status === 'queued' ? h.fmt(j.next_attempt_at) : '']; }), 'No deliveries yet.'));
+        },
         releases: async function (box) { var d = await api('/releases'); status(box, d.installed, 'Installed release'); box.appendChild(el('p', '', d.latest_note)); box.appendChild(el('p', '', d.policy)); box.appendChild(el('p', 'hint', d.migrations));
           box.appendChild(el('h2', '', 'Update history')); box.appendChild(table('Update history', ['When', 'Release', 'Result'], d.history.map(function (r) { return [r.at, r.installed || '', r.ok ? 'OK' : 'FAILED / rolled back']; }), 'No updates recorded yet.')); },
         audit: async function (box) {

@@ -183,3 +183,116 @@ def remove_admin(username: str, body: ReauthIn, request: Request, auth: AuthCont
 def registration(body: RegistrationIn, auth: AuthContext = Depends(require_perm("settings.registration", write=True)), db: Session = Depends(get_db)) -> Response:
     svc.set_registration(db, auth.user, body.open)
     return Response(status_code=204)
+
+
+# ---- federation ------------------------------------------------------------------------------------------------
+from app.federation import trust as fed_trust  # noqa: E402
+
+
+class ServerAddIn(Strict):
+    onion: str = Field(max_length=100)
+    public_key: str = Field(max_length=64)
+    note: str = Field(default="", max_length=120)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class ServerApproveIn(Strict):
+    fingerprint: str = Field(max_length=100)        # the fingerprint the operator verified with the other operator
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _fed_call(fn, *args):
+    try:
+        return fn(*args)
+    except (fed_trust.TrustError, ValueError) as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@router.get("/federation")
+def federation(request: Request, auth: AuthContext = Depends(require_perm("federation.view")), db: Session = Depends(get_db)) -> dict:
+    return svc.federation_view(db, request.app.state.settings, request.app.state.federation_identity)
+
+
+@router.get("/federation/jobs")
+def federation_jobs(status: str = Query("", pattern="^(|queued|sending|delivered|dead)$"), limit: int = Query(50, ge=1, le=200),
+                    auth: AuthContext = Depends(require_perm("federation.view")), db: Session = Depends(get_db)) -> dict:
+    return {"jobs": svc.federation_jobs(db, status, limit)}
+
+
+@router.post("/federation/servers", status_code=201)
+def federation_add(body: ServerAddIn, request: Request, auth: AuthContext = Depends(require_perm("federation.manage", write=True)),
+                   db: Session = Depends(get_db)) -> dict:
+    _reauth(request, db, auth, body.password)
+    st = request.app.state
+    srv = _fed_call(fed_trust.add_server, db, auth.user.username, svc.role_of(auth.user) or "none", body.onion, body.public_key,
+                    st.settings.federation_onion, body.note)
+    db.commit()
+    return {"onion": srv.onion, "status": srv.status, "identity_fingerprint": srv.fingerprint}
+
+
+@router.post("/federation/servers/{onion}/approve")
+def federation_approve(onion: str, body: ServerApproveIn, request: Request,
+                       auth: AuthContext = Depends(require_perm("federation.manage", write=True)), db: Session = Depends(get_db)) -> dict:
+    _reauth(request, db, auth, body.password)
+    try:
+        srv = fed_trust.approve(db, auth.user.username, svc.role_of(auth.user) or "none", onion, body.fingerprint)
+    except (fed_trust.TrustError, ValueError) as e:
+        db.commit()          # a wrong fingerprint is audited: keep that entry
+        raise HTTPException(422, str(e)) from None
+    db.commit()
+    return {"onion": srv.onion, "status": srv.status}
+
+
+@router.post("/federation/servers/{onion}/block")
+def federation_block(onion: str, body: ReauthIn, request: Request,
+                     auth: AuthContext = Depends(require_perm("federation.manage", write=True)), db: Session = Depends(get_db)) -> dict:
+    _reauth(request, db, auth, body.password)
+    srv = _fed_call(fed_trust.block, db, auth.user.username, svc.role_of(auth.user) or "none", onion)
+    db.commit()
+    return {"onion": srv.onion, "status": srv.status}
+
+
+@router.post("/federation/servers/{onion}/revoke")
+def federation_revoke(onion: str, body: ReauthIn, request: Request,
+                      auth: AuthContext = Depends(require_perm("federation.manage", write=True)), db: Session = Depends(get_db)) -> dict:
+    _reauth(request, db, auth, body.password)
+    srv = _fed_call(fed_trust.revoke, db, auth.user.username, svc.role_of(auth.user) or "none", onion)
+    db.commit()
+    return {"onion": srv.onion, "status": srv.status}
+
+
+class JobsActionIn(Strict):
+    server: str | None = Field(default=None, max_length=100)     # limit to one peer; omit for all
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/federation/jobs/retry")
+def federation_jobs_retry(body: JobsActionIn, request: Request, auth: AuthContext = Depends(require_perm("federation.manage", write=True)),
+                          db: Session = Depends(get_db)) -> dict:
+    from app.federation import outbox
+    from app.federation.address import AddressError, normalize_onion
+    _reauth(request, db, auth, body.password)
+    try:
+        server = normalize_onion(body.server) if body.server else None
+    except AddressError:
+        raise HTTPException(422, "Invalid server address") from None
+    n = outbox.retry_dead(db, server)
+    audit.write(db, auth.user.username, svc.role_of(auth.user) or "none", "fed_job_retry", server or "all", "ok", str(n))
+    db.commit()
+    return {"requeued": n}
+
+
+@router.post("/federation/jobs/purge")
+def federation_jobs_purge(body: JobsActionIn, request: Request, auth: AuthContext = Depends(require_perm("federation.manage", write=True)),
+                          db: Session = Depends(get_db)) -> dict:
+    from app.federation import outbox
+    from app.federation.address import AddressError, normalize_onion
+    _reauth(request, db, auth, body.password)
+    try:
+        server = normalize_onion(body.server) if body.server else None
+    except AddressError:
+        raise HTTPException(422, "Invalid server address") from None
+    n = outbox.purge_dead(db, server)
+    audit.write(db, auth.user.username, svc.role_of(auth.user) or "none", "fed_job_purge", server or "all", "ok", str(n))
+    db.commit()
+    return {"purged": n}

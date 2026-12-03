@@ -252,7 +252,12 @@
         if (b.expiresAt) { var ex = role(li, 'expires'); ex.hidden = false; ex.textContent = 'disappears ' + short(b.expiresAt) + ' ' + clock(b.expiresAt); state.lastExpiring = true; }
         if (b.mine) {
           var seen = b.readBy || [];
-          role(li, 'ticks').textContent = c.kind === 'direct' ? (seen.length ? '✓✓ Read' : '✓ Sent') : ('✓ Sent' + (seen.length ? ' · Seen by ' + seen.length : ''));
+          if (b.delivery) {     // a message to someone on another server: show what we actually know (their server's confirmation, never "read")
+            var DELIVERY = { queued: '⏳ Waiting to send', retrying: '⏳ Retrying: their server is not reachable yet', delivered: '✓ Delivered to their server',
+              not_accepted: '✕ Their server did not accept it', failed: '✕ Not delivered: gave up after several tries' };
+            role(li, 'ticks').textContent = DELIVERY[b.delivery] || '';
+            role(li, 'ticks').title = 'Delivered means their server stored it. It does not mean they have read it.';
+          } else role(li, 'ticks').textContent = c.kind === 'direct' ? (seen.length ? '✓✓ Read' : '✓ Sent') : ('✓ Sent' + (seen.length ? ' · Seen by ' + seen.length : ''));
           if (seen.length && c.kind === 'group') { role(li, 'ticks').title = 'Seen by ' + seen.join(', '); }
         }
         var warn = role(li, 'warn'), w = '';

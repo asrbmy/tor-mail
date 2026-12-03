@@ -35,6 +35,24 @@ class Settings(BaseSettings):
     bind_host: str = "127.0.0.1"
     bind_port: int = 8000
 
+    # Federation (optional; off by default). The onion address is this server's own v3 address; the key file is a 0600 Ed25519
+    # key created with `python -m scripts.federation init`.
+    federation_enabled: bool = False
+    federation_onion: str = ""
+    federation_key_path: str = "federation_key.pem"
+    federation_socks_proxy: str = "socks5h://127.0.0.1:9050"     # Tor's SOCKS port; `socks5h` so the proxy resolves .onion names
+    federation_max_attempts: int = Field(default=12, ge=1, le=100)
+    federation_backoff_base_seconds: int = Field(default=30, ge=1)
+    federation_backoff_cap_seconds: int = Field(default=21600, ge=1)
+    federation_request_timeout_seconds: int = Field(default=60, ge=1, le=300)
+    federation_max_queue_per_server: int = Field(default=1000, ge=1)
+    federation_in_per_hour: int = Field(default=2000, ge=1)       # accepted deliveries per sending server per hour
+    federation_worker_interval_seconds: float = Field(default=5.0, ge=0.1)
+    federation_keylookups_per_hour: int = Field(default=60, ge=1)   # remote key lookups per local user per hour
+    federation_max_attachments: int = Field(default=3, ge=0, le=10)      # per chat message sent to another server
+    federation_staged_blobs_per_sender: int = Field(default=50, ge=1)
+    federation_worker_threads: int = Field(default=4, ge=1, le=32)
+
     # Cookies
     cookie_secure: bool = True
     session_idle_minutes: int = Field(default=30, ge=1, le=1440)

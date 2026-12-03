@@ -12,7 +12,7 @@ from app.routes.auth import Strict
 from app.services import mailbox as svc
 
 router = APIRouter(prefix="/api", tags=["mailbox"])
-Folder = Literal["inbox", "sent", "trash", "archive", "starred"]
+Folder = Literal["inbox", "sent", "trash", "archive", "starred", "important", "spam"]
 
 
 class SendIn(Strict):
@@ -27,6 +27,8 @@ class ReadIn(Strict):
 class FlagsIn(Strict):
     starred: bool | None = None
     archived: bool | None = None
+    important: bool | None = None
+    spam: bool | None = None
 
 
 def _nf() -> HTTPException:
@@ -48,7 +50,9 @@ def send(body: SendIn, request: Request, auth: AuthContext = Depends(require_csr
     except svc.SendLimited as e:
         raise HTTPException(429, "Sending limit reached. Try again later.",
                             headers={"Retry-After": str(e.retry_after)}) from None
-    return {"status": "delivered", "delivered_to": delivered}
+    if delivered.queued:          # remote recipients are queued, never reported as delivered before the peer confirms
+        return {"status": "queued", "delivered_to": list(delivered), "queued_for": delivered.queued}
+    return {"status": "delivered", "delivered_to": list(delivered)}
 
 
 @router.get("/mailbox/{folder}")
@@ -88,7 +92,7 @@ def set_read(message_id: uuid.UUID, body: ReadIn, auth: AuthContext = Depends(re
 def set_flags(message_id: uuid.UUID, body: FlagsIn, auth: AuthContext = Depends(require_csrf),
               db: Session = Depends(get_db)) -> Response:
     try:
-        svc.set_flags(db, auth.user, message_id, body.starred, body.archived)
+        svc.set_flags(db, auth.user, message_id, body.starred, body.archived, body.important, body.spam)
     except svc.NotFound:
         raise _nf() from None
     return Response(status_code=204)

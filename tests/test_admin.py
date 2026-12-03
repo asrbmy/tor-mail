@@ -71,7 +71,8 @@ def test_no_admin_response_contains_content_keys_or_ciphertext(app, ops):
     for method, path in [("get", "/api/admin/overview"), ("get", "/api/admin/users"), ("get", "/api/admin/events"),
                          ("get", "/api/admin/health"), ("get", "/api/admin/delivery"), ("get", "/api/admin/security"), ("get", "/api/admin/audit"),
                          ("get", "/api/admin/audit/verify"), ("get", "/api/admin/admins"), ("get", "/api/admin/backups"), ("get", "/api/admin/releases"),
-                         ("get", "/api/admin/errors"), ("get", "/api/admin/users/bobby"), ("get", "/api/admin/me")]:
+                         ("get", "/api/admin/errors"), ("get", "/api/admin/users/bobby"), ("get", "/api/admin/me"),
+                         ("get", "/api/admin/federation"), ("get", "/api/admin/federation/jobs")]:
         r = c.c.request(method.upper(), path)
         assert r.status_code == 200, path
         keys = {k for _, k in walk(r.json())}
@@ -80,7 +81,7 @@ def test_no_admin_response_contains_content_keys_or_ciphertext(app, ops):
     # every admin route in the API schema was exercised above or is a write that returns no body
     ops_found = {(m, p) for p, item in app.openapi()["paths"].items() if p.startswith("/api/admin") for m in item}
     assert {m for m, _ in ops_found} <= {"get", "post", "put"}
-    assert len(ops_found) == 20          # a new admin route must be added to the list above (and so to this scan)
+    assert len(ops_found) == 28          # a new admin route must be added to the list above (and so to this scan)
 
 
 def test_admin_role_does_not_open_other_peoples_chats_mail_or_blobs(app, ops):

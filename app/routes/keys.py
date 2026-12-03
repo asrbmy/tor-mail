@@ -64,8 +64,10 @@ def delete_backup(auth: AuthContext = Depends(require_csrf), db: Session = Depen
 
 
 @router.get("/users/{username}/key")
-def user_key(username: str, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+def user_key(username: str, request: Request, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
     """Public key of another user. Authenticated only, so anonymous visitors cannot enumerate accounts."""
+    if "@" in username:
+        return _remote_key(username, request, auth, db)
     if len(username) > 64:
         raise HTTPException(404, "No key for that user")
     try:
@@ -73,3 +75,26 @@ def user_key(username: str, auth: AuthContext = Depends(current_auth), db: Sessi
     except svc.NoKey:
         raise HTTPException(404, "No key for that user") from None
     return {"username": name, "public_key": key.public_key_armored, "fingerprint": key.fingerprint}
+
+
+def _remote_key(text: str, request: Request, auth: AuthContext, db: Session) -> dict:
+    """`name@server.onion`: fetched from that server over Tor. The answer says plainly that the user is remote."""
+    from app.federation import address, keys as fed_keys
+    st = request.app.state
+    if not st.settings.federation_enabled or st.federation_transport is None:
+        raise HTTPException(404, "No key for that user")
+    try:
+        addr = address.resolve(text, st.settings.federation_onion)
+    except address.AddressError:
+        raise HTTPException(404, "No key for that user") from None
+    if addr.is_local:
+        return user_key(addr.username, request, auth, db)
+    try:
+        return fed_keys.lookup(db, st.settings, st.federation_identity, st.federation_transport, str(auth.user.id), addr)
+    except fed_keys.KeyLookupError as e:
+        status, msg = {"not_connected": (409, "This server is not connected to that remote server"),
+                       "rate_limited": (429, "Too many remote key lookups. Try again later."),
+                       "unreachable": (502, "The remote server could not be reached"),
+                       "unknown_user": (404, "No key for that user"),
+                       "bad_answer": (502, "The remote server gave an invalid answer")}[e.code]
+        raise HTTPException(status, msg, headers={"Retry-After": "3600"} if status == 429 else None) from None

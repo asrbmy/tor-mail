@@ -99,8 +99,10 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 
 
 @router.get("/me")
-def me(auth: AuthContext = Depends(current_auth)) -> dict:
-    return {"username": auth.user.username, "csrf_token": auth.csrf, "is_admin": bool(auth.user.is_admin)}
+def me(request: Request, auth: AuthContext = Depends(current_auth)) -> dict:
+    st = request.app.state.settings
+    return {"username": auth.user.username, "csrf_token": auth.csrf, "is_admin": bool(auth.user.is_admin),
+            "server_onion": st.federation_onion if st.federation_enabled else None}
 
 
 @router.post("/logout", status_code=204)

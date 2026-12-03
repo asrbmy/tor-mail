@@ -1,0 +1,31 @@
+# Optional federation overlay. Start with:
+#   docker compose -f docker-compose.yml -f docker-compose.federation.yml up -d --build
+# Without this file the server is standalone, exactly as before.
+#
+# What it changes:
+#  * Tor also runs a SOCKS port, reachable only on the internal `torproxy` network and only for .onion addresses.
+#  * The app joins that network (it still has no route to the internet) and gets a federation identity key volume.
+# Before the first start (see docs/FEDERATION.md):
+#   1. start the standalone stack once and read the onion address:  docker compose exec tor cat /var/lib/tor/tormail/hostname
+#   2. put it in .env as TORMAIL_FEDERATION_ONION
+#   3. create the identity key:  docker compose -f docker-compose.yml -f docker-compose.federation.yml run --rm app python -m scripts.federation init
+services:
+  app:
+    environment:
+      TORMAIL_FEDERATION_ENABLED: "true"
+      TORMAIL_FEDERATION_ONION: ${TORMAIL_FEDERATION_ONION:?set TORMAIL_FEDERATION_ONION in .env (this server's own .onion address)}
+      TORMAIL_FEDERATION_KEY_PATH: /var/lib/tormail-federation/federation_key.pem
+      TORMAIL_FEDERATION_SOCKS_PROXY: socks5h://tor:9050
+    volumes:
+      - fedkeys:/var/lib/tormail-federation     # the server's signing key: back it up and keep it private
+    networks: [backend, torproxy]
+  tor:
+    command: ["tor", "-f", "/etc/tor/torrc.federation"]
+    networks: [egress, torproxy]
+
+volumes:
+  fedkeys: {}
+
+networks:
+  torproxy:
+    internal: true

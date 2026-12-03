@@ -29,6 +29,8 @@ attempt is written to the audit log.
 | Delivery monitoring, backup status, release status | yes | no | no | yes |
 | Registration switch | yes | no | no | no |
 | List administrators; remove one (needs your password again) | yes | no | no | no |
+| View federation peers and the delivery queue | yes | yes | no | yes |
+| Add, approve, block, revoke a federation server (needs your password again) | yes | no | no | no |
 
 The interface shows only the sections a role may use; that is a convenience. The server decides.
 Safeguards: nobody can suspend or delete themselves or another administrator; the last owner cannot be removed.

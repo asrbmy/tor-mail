@@ -14,7 +14,7 @@ server stores only encrypted data it cannot read.
 ## What you can do
 
 **Mail**
-- Inbox, Sent, Drafts, Starred, Archive and Trash, with bulk actions and attachments
+- Inbox, Sent, Drafts, Starred, Important, Spam, Archive and Trash, with bulk actions and attachments
 - Drafts are encrypted in your browser to your own key before they are saved, so the server cannot read them
 - Messages are encrypted and signed in your browser (OpenPGP); each message shows whether the sender's signature checked out
 

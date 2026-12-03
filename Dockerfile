@@ -7,7 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 # gid 10002 is shared with the Tor container (compose group_add) so it can reach the app's Unix socket.
 RUN groupadd --system --gid 10002 tormail && \
     useradd --system --uid 10001 --gid 10002 --no-create-home --shell /usr/sbin/nologin tormail && \
-    install -d -o 10001 -g 10002 -m 0750 /run/tormail
+    install -d -o 10001 -g 10002 -m 0750 /run/tormail && \
+    install -d -o 10001 -g 10002 -m 0700 /var/lib/tormail-federation
 WORKDIR /srv/tormail
 
 COPY requirements.lock .

@@ -5,6 +5,7 @@ message is never encrypted to a stale member list), disappearing-message expiry,
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta
 
@@ -13,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Chat, ChatBlob, ChatMember, ChatMessage, User, UserKey, utcnow
+from app.models import FederationBlobIn, Chat, ChatBlob, ChatMember, ChatMessage, ChatRemote, FederationJob, RemoteServer, User, UserKey, utcnow
 from app.security import policy, ratelimit
 
 ARMOR_BEGIN = "-----BEGIN PGP MESSAGE-----"
@@ -125,6 +126,8 @@ def create_direct(db: Session, settings: Settings, user: User, other: str, now: 
     now = now or utcnow()
     _limit(db, f"chatnew:{user.id}", settings.chat_new_per_hour, 3600, now)   # probing names costs budget
     db.commit()                                                                # ...even when the lookup below fails
+    if "@" in other:
+        return _create_remote_direct(db, settings, user, other, now)
     (peer,) = _lookup(db, [other])
     if peer.id == user.id:
         raise Invalid("You cannot start a chat with yourself")
@@ -149,6 +152,44 @@ def create_direct(db: Session, settings: Settings, user: User, other: str, now: 
     db.flush()
     db.add_all([ChatMember(chat_id=chat.id, user_id=user.id, role="member"),
                 ChatMember(chat_id=chat.id, user_id=peer.id, role="member", hidden=True)])  # hidden until first message
+    db.commit()
+    return chat
+
+
+def _create_remote_direct(db: Session, settings: Settings, user: User, text: str, now: datetime) -> Chat:
+    """A one-to-one chat with `name@server.onion`. Only possible with a trusted server; the other party is not a local member."""
+    from app.federation import address
+    if not settings.federation_enabled:
+        raise Invalid("Federation is not enabled on this server")
+    try:
+        addr = address.resolve(text, settings.federation_onion)
+    except address.AddressError:
+        raise Invalid("Invalid address") from None
+    if addr.is_local:
+        (peer,) = _lookup(db, [addr.username])
+        return create_direct(db, settings, user, peer.username, now)
+    peer_server = db.scalar(select(RemoteServer).where(RemoteServer.onion == addr.server, RemoteServer.status == "trusted"))
+    if peer_server is None:
+        raise Invalid("This server is not connected to that remote server")
+    _check_keys(db, [user])
+    return open_remote_chat(db, user, str(addr), addr.server, now)
+
+
+def open_remote_chat(db: Session, user: User, full_address: str, server: str, now: datetime, hidden: bool = False) -> Chat:
+    key = f"{user.id}@{full_address}"
+    chat = db.scalar(select(Chat).where(Chat.direct_key == key))
+    if chat is not None:
+        mine = db.get(ChatMember, (chat.id, user.id))
+        if mine is not None and mine.hidden and not hidden:
+            mine.hidden = False
+        _touch(chat, now)
+        db.commit()
+        return chat
+    chat = Chat(kind="direct", direct_key=key, created_at=now, updated_at=now)
+    db.add(chat)
+    db.flush()
+    db.add(ChatMember(chat_id=chat.id, user_id=user.id, role="member", hidden=hidden))
+    db.add(ChatRemote(chat_id=chat.id, address=full_address, server=server))
     db.commit()
     return chat
 
@@ -185,6 +226,9 @@ def member_rows(db: Session, chat_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[
                       .where(ChatMember.chat_id.in_(chat_ids)).order_by(ChatMember.joined_at, User.username))
     for m, name in rows:
         out[m.chat_id].append({"username": name, "role": m.role, "last_read_seq": m.last_read_seq})
+    for r in db.scalars(select(ChatRemote).where(ChatRemote.chat_id.in_(chat_ids))):
+        # `remote` is explicit so the UI can label the person as being on another server. Read positions are never federated.
+        out[r.chat_id].append({"username": r.address, "role": "member", "last_read_seq": 0, "remote": True, "server": r.server})
     return out
 
 
@@ -198,8 +242,9 @@ def chat_item(chat: Chat, me: ChatMember, members: list[dict], unread: int, last
     }
 
 
-def _msg_item(msg: ChatMessage, sender: str | None, blob_ids: list[uuid.UUID] | None = None) -> dict:
+def _msg_item(msg: ChatMessage, sender: str | None, blob_ids: list[uuid.UUID] | None = None, delivery: str | None = None) -> dict:
     return {
+        "delivery": delivery,       # only set for your own messages sent to another server (see federation/status.py)
         "id": str(msg.id), "seq": msg.seq, "sender": sender, "created_at": _iso(msg.created_at),
         "expires_at": _iso(msg.expires_at), "size_bytes": msg.size_bytes, "deleted": msg.deleted_at is not None,
         "ciphertext": msg.ciphertext.decode() if msg.ciphertext is not None else None,
@@ -227,7 +272,7 @@ def list_chats(db: Session, user: User, after: datetime | None = None, now: date
     out = []
     for chat, me in pairs:
         last_row = db.execute(
-            select(ChatMessage, User.username).outerjoin(User, User.id == ChatMessage.sender_id)
+            select(ChatMessage, func.coalesce(User.username, ChatMessage.remote_sender)).outerjoin(User, User.id == ChatMessage.sender_id)
             .where(ChatMessage.chat_id == chat.id, ChatMessage.seq > me.joined_seq, ChatMessage.deleted_at.is_(None), _alive(now))
             .order_by(ChatMessage.seq.desc()).limit(1)).first()
         last = None
@@ -249,7 +294,7 @@ def get_messages(db: Session, user: User, chat_id: uuid.UUID, after_seq: int | N
                  limit: int, now: datetime | None = None) -> dict:
     now = now or utcnow()
     chat, me = _membership(db, user, chat_id)
-    stmt = (select(ChatMessage, User.username).outerjoin(User, User.id == ChatMessage.sender_id)
+    stmt = (select(ChatMessage, func.coalesce(User.username, ChatMessage.remote_sender)).outerjoin(User, User.id == ChatMessage.sender_id)
             .where(ChatMessage.chat_id == chat.id, ChatMessage.seq > me.joined_seq, ChatMessage.deleted_at.is_(None), _alive(now)))
     if after_seq is not None:
         stmt = stmt.where(ChatMessage.seq > after_seq).order_by(ChatMessage.seq.asc())
@@ -268,7 +313,9 @@ def get_messages(db: Session, user: User, chat_id: uuid.UUID, after_seq: int | N
             blobs.setdefault(mid, []).append(bid)
     deleted = list(db.scalars(select(ChatMessage.seq).where(
         ChatMessage.chat_id == chat.id, ChatMessage.seq > me.joined_seq, ChatMessage.deleted_at.is_not(None)).order_by(ChatMessage.seq).limit(2000)))
-    return {"items": [_msg_item(m, s, blobs.get(m.id)) for m, s in rows], "has_more": more, "deleted_seqs": deleted}
+    from app.federation import status as fed_status
+    delivery = fed_status.for_chat(db, [m.id for m, _ in rows if m.sender_id == user.id]) if db.get(ChatRemote, chat.id) else {}
+    return {"items": [_msg_item(m, s, blobs.get(m.id), delivery.get(m.id)) for m, s in rows], "has_more": more, "deleted_seqs": deleted}
 
 
 # ---- sending, deleting, reading --------------------------------------------------------------------------
@@ -296,8 +343,18 @@ def send_message(db: Session, settings: Settings, user: User, chat_id: uuid.UUID
         raise MembersChanged(chat.members_version)
     _limit(db, f"chatmsg:m:{user.id}", settings.chat_send_per_minute, 60, now)
     others = db.scalar(select(func.count()).select_from(ChatMember).where(ChatMember.chat_id == chat.id, ChatMember.user_id != user.id))
-    if not others:
+    remote = db.get(ChatRemote, chat.id)
+    if not others and remote is None:
         raise Invalid("There is nobody else in this chat")
+    if remote is not None:
+        if len(set(blob_ids)) > settings.federation_max_attachments:
+            raise Invalid(f"At most {settings.federation_max_attachments} attachments can be sent to another server per message")
+        peer = db.scalar(select(RemoteServer).where(RemoteServer.onion == remote.server))
+        if peer is None or peer.status != "trusted":
+            raise Invalid("This server is not connected to that remote server")
+        queued = db.scalar(select(func.count()).select_from(FederationJob).where(FederationJob.server == remote.server, FederationJob.status.in_(("queued", "sending"))))
+        if queued >= settings.federation_max_queue_per_server:
+            raise Invalid("Too many messages are waiting for that server. Try again later.")
     blob_ids = list(dict.fromkeys(blob_ids))
     blobs = list(db.scalars(select(ChatBlob).where(ChatBlob.id.in_(blob_ids)))) if blob_ids else []
     if len(blobs) != len(blob_ids) or any(b.chat_id != chat.id or b.uploader_id != user.id or b.message_id is not None for b in blobs):
@@ -317,6 +374,10 @@ def send_message(db: Session, settings: Settings, user: User, chat_id: uuid.UUID
         return _msg_item(prior, user.username, list(db.scalars(select(ChatBlob.id).where(ChatBlob.message_id == prior.id))))
     for b in blobs:
         b.message_id = msg.id
+    if remote is not None:       # durable job: the federation worker delivers it; the local copy is stored either way
+        name = remote.address.split("@")[0]
+        db.add(FederationJob(chat_message_id=msg.id, server=remote.server, recipients=json.dumps([name]), status="queued", next_attempt_at=now,
+                             created_at=now, updated_at=now))
     me.last_read_seq = chat.last_seq
     db.execute(update(ChatMember).where(ChatMember.chat_id == chat.id).values(hidden=False))
     _touch(chat, now)
@@ -550,5 +611,18 @@ def purge(db: Session, settings: Settings, now: datetime | None = None) -> dict:
         db.execute(delete(ChatBlob).where(ChatBlob.message_id.in_(chunk)))
         db.execute(delete(ChatMessage).where(ChatMessage.id.in_(chunk)))
     orphans = db.execute(delete(ChatBlob).where(ChatBlob.message_id.is_(None), ChatBlob.created_at < now - UNATTACHED_BLOB_TTL)).rowcount
+    orphans = (orphans or 0) + (db.execute(delete(FederationBlobIn).where(FederationBlobIn.created_at < now - UNATTACHED_BLOB_TTL)).rowcount or 0)
     db.commit()
     return {"messages": len(expired), "tombstones": len(old_tombs), "blobs": orphans or 0}
+
+
+def delivery_states(db: Session, user: User, chat_id: uuid.UUID, limit: int = 50) -> dict[str, str]:
+    """State (by message number) of my latest messages in a chat with someone on another server (empty for ordinary chats)."""
+    chat, _me = _membership(db, user, chat_id)
+    if db.get(ChatRemote, chat.id) is None:
+        return {}
+    rows = list(db.execute(select(ChatMessage.id, ChatMessage.seq).where(
+        ChatMessage.chat_id == chat.id, ChatMessage.sender_id == user.id, ChatMessage.deleted_at.is_(None)).order_by(ChatMessage.seq.desc()).limit(limit)))
+    from app.federation import status as fed_status
+    states = fed_status.for_chat(db, [i for i, _ in rows])
+    return {str(seq): states.get(i, "queued") for i, seq in rows}

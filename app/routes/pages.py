@@ -13,7 +13,7 @@ BASE = Path(__file__).resolve().parent.parent
 templates = Jinja2Templates(directory=BASE / "templates")
 router = APIRouter()
 
-UI_ROUTES = ["/", "/register", "/login", "/inbox", "/starred", "/archive", "/sent", "/drafts", "/trash", "/compose", "/settings", "/keys", "/privacy", "/chats", "/chats/new", "/admin"]
+UI_ROUTES = ["/", "/register", "/login", "/inbox", "/starred", "/archive", "/important", "/spam", "/sent", "/drafts", "/trash", "/compose", "/settings", "/keys", "/privacy", "/chats", "/chats/new", "/admin"]
 
 
 def asset_manifest() -> dict[str, str]:
@@ -48,7 +48,7 @@ for _path in UI_ROUTES:
 
 
 @router.get("/message/{folder}/{message_id}", response_class=HTMLResponse, include_in_schema=False)
-def message_page(request: Request, folder: Literal["inbox", "sent", "trash"], message_id: uuid.UUID):
+def message_page(request: Request, folder: Literal["inbox", "sent", "trash", "archive", "starred", "important", "spam"], message_id: uuid.UUID):
     return _shell(request)
 
 

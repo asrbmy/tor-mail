@@ -38,6 +38,8 @@ PERMISSIONS: dict[str, set[str]] = {
     "backups.view": {"owner", "operator"},
     "releases.view": {"owner", "operator"},
     "settings.registration": {"owner"},
+    "federation.view": {"owner", "security", "operator"},
+    "federation.manage": {"owner"},
     "admins.view": {"owner"},
     "admins.remove": {"owner"},
 }
@@ -428,6 +430,22 @@ def delivery(db: Session, app_state, now: datetime | None = None) -> dict:
     }
 
 
+def _federation_health(db: Session, app_state) -> dict:
+    """Off, or real checks: the worker thread is alive and Tor's SOCKS port accepts a connection. Dead jobs make it `degraded`."""
+    from app.federation.transport import socks_reachable
+    from app.models import FederationJob
+    s = app_state.settings
+    if not s.federation_enabled:
+        return {"name": "Federation", "state": "ok", "detail": "off (standalone server)"}
+    worker = getattr(app_state, "federation_worker", None)
+    if worker is None or not worker.is_alive():
+        return {"name": "Federation", "state": "down", "detail": "delivery worker is not running"}
+    if not socks_reachable(s.federation_socks_proxy):
+        return {"name": "Federation", "state": "down", "detail": "Tor SOCKS port not reachable; queued messages wait"}
+    dead = db.scalar(select(func.count()).select_from(FederationJob).where(FederationJob.status == "dead")) or 0
+    return {"name": "Federation", "state": "degraded" if dead else "ok", "detail": f"{dead} undeliverable message(s)" if dead else "worker running, Tor reachable"}
+
+
 def health(db: Session, app_state) -> dict:
     """Real checks only. Anything the app cannot observe from inside its container is reported as 'unknown', never as 'ok'."""
     s = app_state.settings
@@ -452,6 +470,7 @@ def health(db: Session, app_state) -> dict:
             {"name": "Database pool", "state": "ok", "detail": f"{getattr(pool, 'checkedout', lambda: '?')()} in use of {getattr(pool, 'size', lambda: '?')()} (+overflow)"},
             {"name": "Unix socket", "state": sock_state, "detail": sock or "not used in this run mode"},
             {"name": "Tor", "state": (tor or {}).get("state", "unknown"), "detail": "reported by a host script" if tor else "not observable from inside the app; verify with scripts/check_exposure.sh"},
+            _federation_health(db, app_state),
             {"name": "Background purge", "state": "ok" if last_purge else "unknown", "detail": f"last run {last_purge.value}" if last_purge else "no run recorded yet (scripts/purge.py)"},
             {"name": "Backups", "state": ("ok" if backup.get("ok") else "failed") if backup else "unknown", "detail": backup.get("at", "no status file") if backup else "no status file"},
         ],
@@ -500,3 +519,36 @@ def releases_view(settings) -> dict:
         "policy": "Only signed tags are installed, fast-forward only, after an encrypted pre-update backup, with a health check and rollback.",
         "migrations": "Applied by Alembic at start; they are not undone by a rollback.",
     }
+
+
+# ---- federation ------------------------------------------------------------------------------------------------
+
+
+def federation_view(db: Session, settings, identity) -> dict:
+    """Peers with queue counts, and this server's own identity. Never message content, recipients or user names."""
+    from sqlalchemy import func
+
+    from app.models import FederationJob, RemoteServer
+    counts: dict[tuple[str, str], int] = {}
+    for server, status, n in db.execute(select(FederationJob.server, FederationJob.status, func.count()).group_by(FederationJob.server, FederationJob.status)):
+        counts[(server, status)] = n
+    servers = [{
+        "onion": r.onion, "status": r.status, "identity_fingerprint": r.fingerprint, "note": r.note,
+        "created_at": r.created_at.isoformat() + "Z", "updated_at": r.updated_at.isoformat() + "Z",
+        "queued": counts.get((r.onion, "queued"), 0) + counts.get((r.onion, "sending"), 0),
+        "delivered": counts.get((r.onion, "delivered"), 0), "dead": counts.get((r.onion, "dead"), 0),
+    } for r in db.scalars(select(RemoteServer).order_by(RemoteServer.created_at))]
+    return {
+        "enabled": settings.federation_enabled, "onion": settings.federation_onion or None,
+        "identity_key": __import__("app.federation.identity", fromlist=["x"]).public_b64(identity.public_raw) if identity else None,
+        "identity_fingerprint": identity.fingerprint if identity else None, "servers": servers,
+    }
+
+
+def federation_jobs(db: Session, status: str, limit: int) -> list[dict]:
+    from app.models import FederationJob
+    q = select(FederationJob).order_by(FederationJob.updated_at.desc()).limit(limit)
+    if status:
+        q = q.where(FederationJob.status == status)
+    return [{"id": str(j.id), "server": j.server, "status": j.status, "attempts": j.attempts, "last_error": j.last_error,
+             "next_attempt_at": j.next_attempt_at.isoformat() + "Z", "created_at": j.created_at.isoformat() + "Z"} for j in db.scalars(q)]

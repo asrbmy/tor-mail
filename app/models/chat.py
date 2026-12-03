@@ -60,6 +60,7 @@ class ChatMessage(Base):
     sender_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)   # emptied when deleted
     client_id: Mapped[str | None] = mapped_column(String(36), nullable=True)        # random id chosen by the sender, for idempotent retries
+    remote_sender: Mapped[str | None] = mapped_column(String(140), nullable=True)   # `name@server.onion` when received over federation
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
@@ -78,3 +79,14 @@ class ChatBlob(Base):
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class ChatRemote(Base):
+    """Marks a direct chat whose other party is a user on another server. That person is not a `ChatMember` (members are local
+    accounts); this row names them. One local member plus one remote address."""
+
+    __tablename__ = "chat_remotes"
+
+    chat_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
+    address: Mapped[str] = mapped_column(String(140), nullable=False)       # `name@server.onion`
+    server: Mapped[str] = mapped_column(String(70), nullable=False)

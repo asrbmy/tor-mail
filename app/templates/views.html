@@ -86,6 +86,10 @@
     <button type="button" class="secondary small" data-bulk="unstar">Unstar</button>
     <button type="button" class="secondary small" data-bulk="archive">Archive</button>
     <button type="button" class="secondary small" data-bulk="unarchive">Move to inbox</button>
+    <button type="button" class="secondary small" data-bulk="important">Mark important</button>
+    <button type="button" class="secondary small" data-bulk="unimportant">Not important</button>
+    <button type="button" class="secondary small" data-bulk="spam">Mark as spam</button>
+    <button type="button" class="secondary small" data-bulk="notspam">Not spam</button>
     <button type="button" class="secondary small" data-bulk="restore">Restore</button>
     <button type="button" class="danger small" data-bulk="delete">Delete</button>
   </div>
@@ -108,6 +112,8 @@
     <p class="msg-actions">
       <button type="button" class="secondary small" data-act="readtoggle" hidden>Mark unread</button>
       <button type="button" class="secondary small" data-act="archive" hidden>Archive</button>
+      <button type="button" class="secondary small" data-act="important" hidden>Mark important</button>
+      <button type="button" class="secondary small" data-act="spam" hidden>Mark as spam</button>
       <button type="button" class="secondary small" data-act="restore" hidden>Restore</button>
       <button type="button" class="danger small" data-act="delete">Delete</button>
     </p>
@@ -552,7 +558,7 @@
   <form data-role="direct" novalidate>
     <h2>One-to-one</h2>
     <label for="nc-user">Username</label>
-    <input id="nc-user" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="64">
+    <input id="nc-user" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="140">
     <button type="submit">Start chat</button>
   </form>
   <form data-role="group" novalidate>
@@ -582,7 +588,7 @@
     <form method="dialog" data-role="dlgform">
       <h2 id="admin-dlg-title" data-role="dlgtitle"></h2>
       <p data-role="dlgtext"></p>
-      <div data-role="dlgtyped" hidden><label for="admin-dlg-typed" data-role="dlgtypedlabel"></label><input id="admin-dlg-typed" autocomplete="off" maxlength="64"></div>
+      <div data-role="dlgtyped" hidden><label for="admin-dlg-typed" data-role="dlgtypedlabel"></label><input id="admin-dlg-typed" autocomplete="off" maxlength="100"></div>
       <div data-role="dlgpw" hidden><label for="admin-dlg-pw">Your password, to confirm it is you</label><input id="admin-dlg-pw" type="password" autocomplete="current-password" maxlength="256"></div>
       <p class="row"><button class="button small" value="cancel" data-role="dlgcancel" type="button">Cancel</button>
       <button class="button small danger" data-role="dlgok" type="submit" value="ok">Confirm</button></p>

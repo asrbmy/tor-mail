@@ -158,10 +158,10 @@
     { re: /^\/$/, view: viewWelcome, auth: null },
     { re: /^\/register$/, view: viewRegister, auth: false },
     { re: /^\/login$/, view: viewLogin, auth: false },
-    { re: /^\/(inbox|starred|archive|sent|trash)$/, view: viewMailbox, auth: true },
+    { re: /^\/(inbox|starred|archive|important|spam|sent|trash)$/, view: viewMailbox, auth: true },
     { re: /^\/compose$/, view: viewCompose, auth: true },
     { re: /^\/drafts$/, view: viewDrafts, auth: true },
-    { re: /^\/message\/(inbox|starred|archive|sent|trash)\/([0-9a-f-]{36})$/, view: viewMessage, auth: true },
+    { re: /^\/message\/(inbox|starred|archive|important|spam|sent|trash)\/([0-9a-f-]{36})$/, view: viewMessage, auth: true },
     { re: /^\/settings$/, view: viewSettings, auth: true },
     { re: /^\/keys$/, view: viewKeys, auth: true },
     { re: /^\/privacy$/, view: viewPrivacy, auth: null },
@@ -344,8 +344,10 @@
   }
 
   // ---- mailbox ---------------------------------------------------------------------------------------------------------
-  var EMPTY = { inbox: 'Your inbox is empty.', starred: 'No starred messages. Use the star on a message to keep it here.', archive: 'Nothing archived. Archive messages you want out of the inbox but not deleted.', sent: 'You have not sent anything yet.', trash: 'Trash is empty.' };
-  var FOLDER_TITLE = { inbox: 'Inbox', starred: 'Starred', archive: 'Archive', sent: 'Sent', trash: 'Trash' };
+  var MAIL_VIEWS = ['inbox', 'archive', 'starred', 'important', 'spam'];
+  function isMail(f) { return MAIL_VIEWS.indexOf(f) !== -1; }
+  var EMPTY = { inbox: 'Your inbox is empty.', starred: 'No starred messages. Use the star on a message to keep it here.', archive: 'Nothing archived. Archive messages you want out of the inbox but not deleted.', sent: 'You have not sent anything yet.', trash: 'Trash is empty.', important: 'Nothing marked important. Mark messages you want to find quickly.', spam: 'No spam. Messages you mark as spam are kept here and do not count as unread.' };
+  var FOLDER_TITLE = { inbox: 'Inbox', starred: 'Starred', archive: 'Archive', sent: 'Sent', trash: 'Trash', important: 'Important', spam: 'Spam' };
 
   function viewMailbox(args) {
     var folder = args[0], node = clone('v-mailbox');
@@ -369,14 +371,16 @@
         : 'From ' + (raw.sender || '(deleted account)');
       var when = fmt(raw.delivered_at || raw.created_at);
       role(li, 'meta').textContent = who + ' · ' + when + ' · ' + fmtSize(raw.size_bytes);
-      var mailFolder = folder === 'inbox' || folder === 'archive' || folder === 'starred';
+      var mailFolder = isMail(folder);
       var isUnread = mailFolder && !raw.is_read;
       li.classList.toggle('is-unread', isUnread); li.classList.toggle('is-read', mailFolder && !isUnread);
       role(li, 'unread').hidden = !isUnread;
       var star = li.querySelector('[data-act=star]');
       star.hidden = !mailFolder; star.setAttribute('aria-pressed', String(!!raw.starred)); star.setAttribute('aria-label', raw.starred ? 'Unstar' : 'Star');
       var rt = li.querySelector('[data-act=readtoggle]'); rt.hidden = !mailFolder; rt.textContent = raw.is_read ? 'Mark unread' : 'Mark read';
-      var ar = li.querySelector('[data-act=archive]'); ar.hidden = !mailFolder; ar.textContent = raw.archived ? 'Move to inbox' : 'Archive';
+      var ar = li.querySelector('[data-act=archive]'); ar.hidden = !mailFolder || folder === 'spam'; ar.textContent = raw.archived ? 'Move to inbox' : 'Archive';
+      var im = li.querySelector('[data-act=important]'); im.hidden = !mailFolder || folder === 'spam'; im.textContent = raw.important ? 'Not important' : 'Mark important';
+      var sp = li.querySelector('[data-act=spam]'); sp.hidden = !mailFolder; sp.textContent = raw.spam ? 'Not spam' : 'Mark as spam';
     }
 
     function refresh() {
@@ -397,11 +401,16 @@
       if (typeof syncBulk === 'function') { syncBulk(); }
     }
 
-    var MAIL = folder === 'inbox' || folder === 'archive' || folder === 'starred';
+    var MAIL = isMail(folder);
     var selected = {}, onlyUnread = false;
     var bulk = role(node, 'bulkbar'), selAll = role(node, 'selall'), selCount = role(node, 'selcount');
 
-    function belongs(raw) { return folder === 'archive' ? raw.archived : folder === 'starred' ? raw.starred : folder === 'inbox' ? !raw.archived : true; }
+    function belongs(raw) {
+      if (folder === 'spam') { return raw.spam; }
+      if (!isMail(folder)) { return true; }
+      if (raw.spam) { return false; }
+      return folder === 'archive' ? raw.archived : folder === 'starred' ? raw.starred : folder === 'important' ? raw.important : !raw.archived;
+    }
     function drop(it) { var i = items.indexOf(it); if (i >= 0) { items.splice(i, 1); } var li = nodes[it.raw.id]; if (li && li.parentNode) { li.parentNode.removeChild(li); } delete nodes[it.raw.id]; delete selected[it.raw.id]; }
     function selectedItems() { return items.filter(function (it) { return selected[it.raw.id]; }); }
     function syncBulk() {
@@ -413,7 +422,7 @@
       Array.prototype.forEach.call(bulk.querySelectorAll('[data-bulk]'), function (b) {
         var k = b.getAttribute('data-bulk');
         b.disabled = !n;
-        b.hidden = (inSent && k !== 'delete') || (inTrash && k !== 'restore' && k !== 'delete') || (MAIL && k === 'restore') || (k === 'unarchive' && folder === 'inbox') || (k === 'archive' && folder === 'archive');
+        b.hidden = (inSent && k !== 'delete') || (inTrash && k !== 'restore' && k !== 'delete') || (MAIL && k === 'restore') || (k === 'unarchive' && folder === 'inbox') || (k === 'archive' && folder === 'archive') || (folder === 'spam' && ['archive', 'unarchive', 'important', 'unimportant', 'spam'].indexOf(k) !== -1) || (k === 'notspam' && folder !== 'spam');
         if (k === 'delete') { b.textContent = inTrash ? 'Delete permanently' : MAIL ? 'Move to Trash' : 'Delete'; }
       });
     }
@@ -427,6 +436,8 @@
           if (kind === 'read' || kind === 'unread') { await M.request('POST', '/api/mailbox/inbox/' + id + '/read', { is_read: kind === 'read' }); raw.is_read = kind === 'read'; }
           else if (kind === 'star' || kind === 'unstar') { await M.request('POST', '/api/mailbox/inbox/' + id + '/flags', { starred: kind === 'star' }); raw.starred = kind === 'star'; }
           else if (kind === 'archive' || kind === 'unarchive') { await M.request('POST', '/api/mailbox/inbox/' + id + '/flags', { archived: kind === 'archive' }); raw.archived = kind === 'archive'; }
+          else if (kind === 'important' || kind === 'unimportant') { await M.request('POST', '/api/mailbox/inbox/' + id + '/flags', { important: kind === 'important' }); raw.important = kind === 'important'; }
+          else if (kind === 'spam' || kind === 'notspam') { await M.request('POST', '/api/mailbox/inbox/' + id + '/flags', { spam: kind === 'spam' }); raw.spam = kind === 'spam'; if (kind === 'spam') { raw.archived = false; } }
           else if (kind === 'restore') { await M.request('POST', '/api/mailbox/trash/' + id + '/restore'); drop(it); }
           else if (kind === 'delete') { await M.del(folder, id); drop(it); }
           if (MAIL && !belongs(raw) && nodes[id]) { drop(it); }
@@ -434,7 +445,7 @@
         } catch (e) { if (e && e.status === 401) { throw e; } failed++; }
       }
       refresh(); syncBulk(); refreshSummary();
-      var word = { read: 'marked read', unread: 'marked unread', star: 'starred', unstar: 'unstarred', archive: 'archived', unarchive: 'moved to the inbox', restore: 'restored to the inbox', delete: folder === 'trash' ? 'deleted permanently' : 'deleted' };
+      var word = { read: 'marked read', unread: 'marked unread', star: 'starred', unstar: 'unstarred', archive: 'archived', unarchive: 'moved to the inbox', important: 'marked important', unimportant: 'no longer marked important', spam: 'moved to Spam', notspam: 'moved back to the inbox', restore: 'restored to the inbox', delete: folder === 'trash' ? 'deleted permanently' : 'deleted' };
       if (kind === 'delete' && MAIL) { word.delete = 'moved to Trash (deleted permanently after the retention period)'; }
       say((done ? done + ' message' + (done === 1 ? '' : 's') + ' ' + word[kind] + '.' : '') + (failed ? ' ' + failed + ' could not be changed; try again.' : ''), !!failed);
     }
@@ -449,6 +460,8 @@
       res.hidden = folder !== 'trash';
       li.querySelector('[data-act=star]').addEventListener('click', guard(function () { return apply(raw.starred ? 'unstar' : 'star', [it]); }));
       li.querySelector('[data-act=readtoggle]').addEventListener('click', guard(function () { return apply(raw.is_read ? 'unread' : 'read', [it]); }));
+      li.querySelector('[data-act=important]').addEventListener('click', guard(function () { return apply(raw.important ? 'unimportant' : 'important', [it]); }));
+      li.querySelector('[data-act=spam]').addEventListener('click', guard(function () { return apply(raw.spam ? 'notspam' : 'spam', [it]); }));
       li.querySelector('[data-act=archive]').addEventListener('click', guard(function () { return apply(raw.archived ? 'unarchive' : 'archive', [it]); }));
       del.addEventListener('click', guard(async function () {
         if (!MAIL && !window.confirm('Delete this message permanently? This cannot be undone.')) { return; }
@@ -503,7 +516,7 @@
   }
 
   // ---- compose -------------------------------------------------------------------------------------------------------------
-  var NAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
+  var NAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}(@[a-z2-7]{56}\.onion)?$/;     // `name` or `name@server.onion` (the server also checks the onion checksum)
 
   function viewCompose() {
     var node = clone('v-compose'), form = role(node, 'form');
@@ -550,7 +563,7 @@
         to.value = ''; subj.value = ''; body.value = '';
         if (draftId) { try { await M.deleteDraft(draftId); } catch (e2) { /* the draft may already be gone */ } draftId = null; discardBtn.hidden = true; history.replaceState(null, '', '/compose'); }
         role(node, 'keychange').hidden = true; role(node, 'keychange-ok').checked = false; changed = [];
-        say('Delivered to ' + res.delivered_to.join(', ') + '. The subject and text were encrypted in your browser first.');
+        say((res.delivered_to.length ? 'Delivered to ' + res.delivered_to.join(', ') + '. ' : '') + (res.queued_for ? 'Queued for ' + res.queued_for.join(', ') + ' on another server: it is sent in the background and may take a while. ' : '') + 'The subject and text were encrypted in your browser first.');
       } catch (e) {
         if (e && e.name === 'KeyChangedError') {
           changed.push(e.username);
@@ -610,6 +623,12 @@
       role(node, 'body').textContent = v.body;
       line('good', 'Decrypted in your browser. ', 'The server only holds the encrypted form.');
       var who = folder === 'sent' ? 'you' : v.from;
+      if (folder === 'sent' && v.remote && v.remote.length) {
+        var WORDS = { queued: 'waiting to be sent', retrying: 'their server is not reachable yet, retrying', delivered: 'delivered to their server (this does not mean it was read)',
+          not_accepted: 'their server did not accept it (no such user, or no key)', failed: 'not delivered: gave up after several tries' };
+        v.remote.forEach(function (r) { line(r.state === 'delivered' ? 'ok' : r.state === 'not_accepted' || r.state === 'failed' ? 'warn' : 'info', r.address + ': ', WORDS[r.state] || r.state); });
+      }
+      if (v.senderServer) { line('warn', 'From another server. ', 'This sender is on ' + v.senderServer + '. Their server, not yours, vouches for their key until you compare fingerprints.'); }
       if (v.senderMismatch) { line('bad', 'Sender mismatch. ', 'The server says this came from ' + (raw.sender || 'an unknown account') + ' but the signed contents say ' + v.from + '. Do not trust it.'); }
       if (v.signature === 'valid') {
         line('good', 'Signature valid. ', 'Signed by the key ' + who + ' currently has on the server.');
@@ -648,7 +667,7 @@
         return;
       }
       renderOpened(v);
-      if ((folder === 'inbox' || folder === 'archive' || folder === 'starred') && !raw.is_read) { raw.is_read = true; M.setRead(id, true).then(updateChrome, function () { /* non-fatal */ }); }
+      if ((isMail(folder)) && !raw.is_read) { raw.is_read = true; M.setRead(id, true).then(updateChrome, function () { /* non-fatal */ }); }
     }
 
     async function init() {
@@ -663,7 +682,7 @@
     }
 
     var del = role(node, 'delete'), restore = role(node, 'restore');
-    var mailF = folder === 'inbox' || folder === 'archive' || folder === 'starred';
+    var mailF = isMail(folder);
     del.textContent = folder === 'trash' ? 'Delete permanently' : (mailF ? 'Move to Trash' : 'Delete');
     restore.hidden = folder !== 'trash';
     del.addEventListener('click', guard(async function () {

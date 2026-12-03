@@ -49,6 +49,7 @@ class Message(Base):
         Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    remote_sender: Mapped[str | None] = mapped_column(String(140), nullable=True)   # `name@server.onion` for a message received over federation
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
     sender_deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -67,6 +68,8 @@ class MessageRecipient(Base):
     folder_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("folders.id", ondelete="CASCADE"), nullable=False)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     starred: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    important: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)   # the reader's own flag, a view over inbox rows
+    spam: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)        # the reader's own flag: hidden from Inbox and counts, listed in Spam
     archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)   # inbox rows only; hidden from Inbox, shown in Archive
     delivered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

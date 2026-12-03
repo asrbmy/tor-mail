@@ -22,7 +22,7 @@ MAX_WAITERS_PER_USER = 4
 
 class NewChatIn(Strict):
     kind: str = Field(pattern="^(direct|group)$")
-    username: str | None = Field(default=None, max_length=64)
+    username: str | None = Field(default=None, max_length=140)       # `name` or `name@server.onion`
     members: list[str] = Field(default_factory=list, max_length=100)
     meta_ciphertext: str | None = Field(default=None, max_length=100_000)
 
@@ -79,14 +79,23 @@ def _member_ids(db: Session, chat_id: uuid.UUID) -> list[uuid.UUID]:
 
 
 def _notify(request: Request, user_ids: list[uuid.UUID], full: bool = False) -> None:
-    """Wakes long-polling clients in this process. `full` tells them to re-read their whole chat list (a chat vanished)."""
-    waiters = request.app.state.chat_waiters
+    wake_users(request.app, user_ids, full)
+
+
+def wake_users(app, user_ids: list[uuid.UUID], full: bool = False) -> None:
+    """Wakes long-polling clients in this process. `full` tells them to re-read their whole chat list (a chat vanished).
+    Called from a worker thread by the federation endpoint, so asyncio events are set thread-safely when a loop is known."""
+    waiters = app.state.chat_waiters
     for uid in user_ids:
         for ev in list(waiters.get(uid, ())):
             if full:
                 ev.full = True
-            ev.set()
-    request.app.state.chat_bus.publish(user_ids, full)          # other processes (PostgreSQL only; a no-op otherwise)
+            loop = getattr(ev, "loop", None)
+            if loop is not None and loop.is_running():
+                loop.call_soon_threadsafe(ev.set)
+            else:
+                ev.set()
+    app.state.chat_bus.publish(user_ids, full)          # other processes (PostgreSQL only; a no-op otherwise)
 
 
 def _after(value: str | None) -> datetime | None:
@@ -140,8 +149,9 @@ async def updates(request: Request, after: str | None = Query(None, max_length=4
     if len(mine) >= MAX_WAITERS_PER_USER:
         raise HTTPException(429, "Too many open connections", headers={"Retry-After": "5"})
     ev = asyncio.Event()
-    mine.add(ev)
     loop = asyncio.get_running_loop()
+    ev.loop = loop            # lets a worker thread wake this connection thread-safely
+    mine.add(ev)
     st.chat_bus.ensure_started(loop)
     deadline = loop.time() + wait
     try:
@@ -178,6 +188,15 @@ def messages(chat_id: uuid.UUID, after_seq: int | None = Query(None, ge=0), befo
              limit: int = Query(40, ge=1, le=100), auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
     try:
         return svc.get_messages(db, auth.user, chat_id, after_seq, before_seq, limit)
+    except svc.ChatError as e:
+        raise _fail(e) from None
+
+
+@router.get("/{chat_id}/delivery")
+def delivery(chat_id: uuid.UUID, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    """{message number: queued|retrying|delivered|not_accepted|failed} for my latest messages in a chat with someone on another server."""
+    try:
+        return {"states": svc.delivery_states(db, auth.user, chat_id)}
     except svc.ChatError as e:
         raise _fail(e) from None
 

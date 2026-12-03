@@ -193,8 +193,17 @@ def test_container_bind_requires_explicit_acknowledgement():
 def test_application_code_makes_no_outbound_connections():
     banned = re.compile(r"^\s*(import|from)\s+(requests|httpx|aiohttp|urllib3|urllib\.request|http\.client|smtplib|ftplib|"
                         r"telnetlib|socket|dns|boto3|sentry_sdk)\b", re.M)
+    allowed = {ROOT / "app" / "federation" / "transport.py"}       # the one Tor-only federation client (see below)
     for path in (ROOT / "app").rglob("*.py"):
+        if path in allowed:
+            continue
         assert not banned.search(path.read_text()), f"{path.relative_to(ROOT)} imports a network client"
+
+
+def test_the_only_network_client_is_tor_only_and_unredirected():
+    src = (ROOT / "app" / "federation" / "transport.py").read_text()
+    assert src.count("httpx.Client(") == 1 and "proxy=socks_proxy" in src and "follow_redirects=False" in src
+    assert 'startswith("socks5h://")' in src and "normalize_onion" in src
 
 
 def test_no_third_party_origins_in_our_templates_and_scripts():
@@ -227,3 +236,42 @@ def test_host_scripts_parse_and_status_mount_is_read_only():
     for unit in (root / "deploy" / "systemd").glob("*.service"):
         text = unit.read_text()
         assert "ExecStart=" in text and "password" not in text.lower()
+
+
+# ---- federation overlay ------------------------------------------------------------------------------------
+
+FED = yaml.safe_load((ROOT / "docker-compose.federation.yml").read_text())
+
+
+def test_federation_overlay_keeps_the_app_off_the_internet_and_publishes_nothing():
+    assert FED["networks"]["torproxy"]["internal"] is True                    # no route out: only the app and Tor are on it
+    app, tor = FED["services"]["app"], FED["services"]["tor"]
+    assert "torproxy" in app["networks"] and "backend" in app["networks"] and "egress" not in app["networks"]
+    assert "torproxy" in tor["networks"]
+    for svc in (app, tor):
+        assert "ports" not in svc                                             # still no published host port
+    assert app["environment"]["TORMAIL_FEDERATION_SOCKS_PROXY"].startswith("socks5h://tor:")
+    assert ":?" in app["environment"]["TORMAIL_FEDERATION_ONION"]               # refuses to start without the own address
+    assert "fedkeys" in FED["volumes"] and any(v.startswith("fedkeys:") for v in app["volumes"])
+    assert tor["command"][-1] == "/etc/tor/torrc.federation"
+
+
+def test_federation_torrc_differs_from_the_standalone_one_only_by_an_onion_only_socks_port():
+    base = (ROOT / "tor" / "torrc").read_text().splitlines()
+    fed = (ROOT / "tor" / "torrc.federation").read_text().splitlines()
+
+    def effective(lines):
+        return [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+    extra = [ln for ln in effective(fed) if ln not in effective(base)]
+    removed = [ln for ln in effective(base) if ln not in effective(fed)]
+    assert removed == ["SocksPort 0"]
+    assert extra[0].startswith("SocksPort 0.0.0.0:9050") and "OnionTrafficOnly" in extra[0]
+    assert extra[-1] == "SocksPolicy reject *" and all(ln.startswith("SocksPolicy accept") for ln in extra[1:-1])
+    assert "ControlPort" not in "".join(fed) and "ExitRelay 0" in fed and "ClientOnly 1" in fed
+    assert "COPY torrc.federation /etc/tor/torrc.federation" in (ROOT / "tor" / "Dockerfile").read_text()
+
+
+def test_standalone_compose_is_unchanged_by_federation():
+    assert "federation" not in (ROOT / "docker-compose.yml").read_text().lower() or "optional" in (ROOT / "docker-compose.yml").read_text().lower()
+    assert not any(k.startswith("TORMAIL_FEDERATION") for k in SERVICES["app"]["environment"])
+    assert "torproxy" not in COMPOSE["networks"]

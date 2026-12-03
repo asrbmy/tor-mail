@@ -6,6 +6,7 @@ there is no server-side content search (search runs in the browser over decrypte
 from __future__ import annotations
 
 import base64
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -14,13 +15,14 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Draft, Folder, Message, MessageRecipient, User, utcnow
+from app.models import Draft, FederationJob, Folder, Message, MessageRecipient, RemoteServer, User, utcnow
 from app.models import UserKey
 from app.security import policy, ratelimit
 
 ARMOR_BEGIN = "-----BEGIN PGP MESSAGE-----"
 ARMOR_END = "-----END PGP MESSAGE-----"
-FOLDERS = ("inbox", "sent", "trash", "archive", "starred")     # archive and starred are views over inbox rows (flags), not folders
+FOLDERS = ("inbox", "sent", "trash", "archive", "starred", "important", "spam")     # all but inbox/sent/trash are views over inbox rows (flags), not folders
+VIEWS = ("inbox", "archive", "starred", "important", "spam")
 
 
 class MailboxError(Exception):
@@ -86,15 +88,16 @@ def validate_ciphertext(ciphertext: str, settings: Settings) -> bytes:
 
 
 def send(db: Session, settings: Settings, sender: User, recipients: list[str], ciphertext: str,
-         now: datetime | None = None) -> list[str]:
+         now: datetime | None = None) -> "Sent":
     now = now or utcnow()
     raw = validate_ciphertext(ciphertext, settings)
-    names = list(dict.fromkeys(policy.normalize_username(r) for r in recipients))  # de-duplicate, keep order
-    if not names or len(names) > settings.max_recipients:
+    names, remote = _split_recipients(settings, recipients)
+    total = len(names) + sum(len(v) for v in remote.values())
+    if not total or total > settings.max_recipients:
         raise InvalidMessage(f"Between 1 and {settings.max_recipients} recipients required")
 
     stored = db.scalar(select(func.coalesce(func.sum(Message.size_bytes), 0)).where(Message.sender_id == sender.id))
-    if stored + len(raw) * len(names) > settings.mail_user_sent_quota_bytes:
+    if stored + len(raw) * total > settings.mail_user_sent_quota_bytes:
         raise InvalidMessage("Storage limit for sent mail reached. Delete old sent messages first.")
     # Probing for usernames costs send budget exactly like a real send.
     uid = str(sender.id)
@@ -110,6 +113,7 @@ def send(db: Session, settings: Settings, sender: User, recipients: list[str], c
     if missing:
         db.commit()
         raise UnknownRecipients(", ".join(missing))
+    jobs = _remote_jobs(db, settings, remote)
 
     keyed = set(db.scalars(select(UserKey.user_id).where(
         UserKey.is_active.is_(True), UserKey.user_id.in_([u.id for u in users.values()] + [sender.id]))))
@@ -131,8 +135,54 @@ def send(db: Session, settings: Settings, sender: User, recipients: list[str], c
     for name in names:
         u = users[name]
         db.add(MessageRecipient(message_id=msg.id, recipient_id=u.id, folder_id=inbox[u.id], delivered_at=now))
+    for server, usernames in jobs.items():          # durable jobs: the message is delivered later by the federation worker
+        db.add(FederationJob(message_id=msg.id, server=server, recipients=json.dumps(usernames), status="queued",
+                             next_attempt_at=now, created_at=now, updated_at=now))
     db.commit()
-    return names
+    sent = Sent(names)
+    sent.queued = [f"{n}@{srv}" for srv, ns in jobs.items() for n in ns]       # accepted for background delivery, NOT yet delivered
+    return sent
+
+
+class Sent(list):
+    """Local usernames the message was delivered to. `queued` lists remote addresses it will be sent to later."""
+    queued: list[str] = []
+
+
+def _split_recipients(settings: Settings, recipients: list[str]) -> tuple[list[str], dict[str, list[str]]]:
+    """Local usernames, and remote usernames grouped by (validated) server. A remote address while federation is off is refused."""
+    from app.federation import address
+    local: list[str] = []
+    remote: dict[str, list[str]] = {}
+    for r in dict.fromkeys(recipients):
+        if "@" not in r:
+            local.append(policy.normalize_username(r))
+            continue
+        if not settings.federation_enabled:
+            raise InvalidMessage("Federation is not enabled on this server")
+        try:
+            a = address.resolve(r, settings.federation_onion)
+        except address.AddressError:
+            raise InvalidMessage("Invalid recipient address") from None
+        if a.is_local:
+            local.append(a.username)
+        else:
+            remote.setdefault(a.server, []).append(a.username)
+    return list(dict.fromkeys(local)), {k: list(dict.fromkeys(v)) for k, v in remote.items()}
+
+
+def _remote_jobs(db: Session, settings: Settings, remote: dict[str, list[str]]) -> dict[str, list[str]]:
+    for server in remote:
+        peer = db.scalar(select(RemoteServer).where(RemoteServer.onion == server))
+        if peer is None or peer.status != "trusted":
+            db.commit()
+            raise InvalidMessage("This server is not connected to that remote server")
+        queued = db.scalar(select(func.count()).select_from(FederationJob).where(
+            FederationJob.server == server, FederationJob.status.in_(("queued", "sending"))))
+        if queued >= settings.federation_max_queue_per_server:
+            db.commit()
+            raise InvalidMessage("Too many messages are waiting for that server. Try again later.")
+    return remote
 
 
 # ---- listing -------------------------------------------------------------------------------------
@@ -155,7 +205,7 @@ def _recipient_item(row: MessageRecipient, msg: Message, sender_name: str | None
     item = {
         "id": str(msg.id), "sender": sender_name, "created_at": _iso(msg.created_at),
         "delivered_at": _iso(row.delivered_at), "size_bytes": msg.size_bytes, "is_read": row.is_read,
-        "starred": row.starred, "archived": row.archived,
+        "starred": row.starred, "archived": row.archived, "important": row.important, "spam": row.spam,
         "deleted_at": _iso(row.deleted_at),
     }
     if with_body:
@@ -175,17 +225,21 @@ def list_folder(db: Session, settings: Settings, user: User, folder: str, cursor
     fid = _folder_id(db, user.id, "trash" if folder == "trash" else "inbox")
     key = MessageRecipient.deleted_at if folder == "trash" else MessageRecipient.delivered_at
     q = (
-        select(MessageRecipient, Message, User.username)
+        select(MessageRecipient, Message, func.coalesce(User.username, Message.remote_sender))
         .join(Message, Message.id == MessageRecipient.message_id)
         .outerjoin(User, User.id == Message.sender_id)
         .where(MessageRecipient.recipient_id == user.id, MessageRecipient.folder_id == fid)
     )
     if folder == "inbox":
-        q = q.where(MessageRecipient.archived.is_(False))
+        q = q.where(MessageRecipient.archived.is_(False), MessageRecipient.spam.is_(False))
     elif folder == "archive":
-        q = q.where(MessageRecipient.archived.is_(True))
+        q = q.where(MessageRecipient.archived.is_(True), MessageRecipient.spam.is_(False))
     elif folder == "starred":
-        q = q.where(MessageRecipient.starred.is_(True))
+        q = q.where(MessageRecipient.starred.is_(True), MessageRecipient.spam.is_(False))
+    elif folder == "important":
+        q = q.where(MessageRecipient.important.is_(True), MessageRecipient.spam.is_(False))
+    elif folder == "spam":
+        q = q.where(MessageRecipient.spam.is_(True))
     if after:
         ts, mid = after
         q = q.where(or_(key < ts, and_(key == ts, MessageRecipient.message_id < mid)))
@@ -198,12 +252,12 @@ def list_folder(db: Session, settings: Settings, user: User, folder: str, cursor
         last_row = rows[-1][0]
         nxt = encode_cursor(getattr(last_row, key.key), last_row.message_id)
     unread = None
-    if folder in ("inbox", "archive", "starred"):
+    if folder in VIEWS:
         fid = _folder_id(db, user.id, "inbox")
         unread = db.scalar(
             select(func.count()).select_from(MessageRecipient).where(
                 MessageRecipient.recipient_id == user.id, MessageRecipient.folder_id == fid,
-                MessageRecipient.is_read.is_(False), MessageRecipient.archived.is_(False),
+                MessageRecipient.is_read.is_(False), MessageRecipient.archived.is_(False), MessageRecipient.spam.is_(False),
             )
         )
     return Page(items, nxt, unread)
@@ -218,9 +272,11 @@ def _list_sent(db: Session, user: User, after, limit: int) -> Page:
     more = len(msgs) > limit
     msgs = msgs[:limit]
     names = _recipient_names(db, [m.id for m in msgs])
+    from app.federation import status as fed_status
+    remote = fed_status.for_mail(db, [m.id for m in msgs])
     items = [
         {"id": str(m.id), "recipients": names.get(m.id, []), "created_at": _iso(m.created_at),
-         "size_bytes": m.size_bytes, "ciphertext": m.ciphertext.decode()}
+         "size_bytes": m.size_bytes, "ciphertext": m.ciphertext.decode(), "remote": remote.get(m.id, [])}
         for m in msgs
     ]
     return Page(items, encode_cursor(msgs[-1].created_at, msgs[-1].id) if more and msgs else None)
@@ -245,11 +301,11 @@ def _recipient_names(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, list[
 
 
 def _recipient_row(db: Session, user: User, folder: str, mid: uuid.UUID):
-    if folder not in ("inbox", "trash", "archive", "starred"):
+    if folder not in ("inbox", "trash", "archive", "starred", "important", "spam"):
         return None
     fid = _folder_id(db, user.id, "trash" if folder == "trash" else "inbox")
     q = (
-        select(MessageRecipient, Message, User.username)
+        select(MessageRecipient, Message, func.coalesce(User.username, Message.remote_sender))
         .join(Message, Message.id == MessageRecipient.message_id)
         .outerjoin(User, User.id == Message.sender_id)
         .where(MessageRecipient.message_id == mid, MessageRecipient.recipient_id == user.id,
@@ -257,6 +313,10 @@ def _recipient_row(db: Session, user: User, folder: str, mid: uuid.UUID):
     )
     if folder == "archive":
         q = q.where(MessageRecipient.archived.is_(True))
+    elif folder == "important":
+        q = q.where(MessageRecipient.important.is_(True))
+    elif folder == "spam":
+        q = q.where(MessageRecipient.spam.is_(True))
     return db.execute(q).first()
 
 
@@ -268,8 +328,9 @@ def get_message(db: Session, user: User, folder: str, mid: uuid.UUID) -> dict:
         if m is None:
             raise NotFound
         names = _recipient_names(db, [m.id]).get(m.id, [])
-        return {"id": str(m.id), "recipients": names, "created_at": _iso(m.created_at),
-                "size_bytes": m.size_bytes, "ciphertext": m.ciphertext.decode()}
+        from app.federation import status as fed_status
+        return {"id": str(m.id), "recipients": names, "created_at": _iso(m.created_at), "size_bytes": m.size_bytes,
+                "ciphertext": m.ciphertext.decode(), "remote": fed_status.for_mail(db, [m.id]).get(m.id, [])}
     found = _recipient_row(db, user, folder, mid)
     if found is None:
         raise NotFound
@@ -277,8 +338,10 @@ def get_message(db: Session, user: User, folder: str, mid: uuid.UUID) -> dict:
     return _recipient_item(row, msg, sender, True)
 
 
-def set_flags(db: Session, user: User, mid: uuid.UUID, starred: bool | None = None, archived: bool | None = None) -> None:
-    """Star/unstar and archive/unarchive a message that is in the inbox (archived messages stay in the inbox folder)."""
+def set_flags(db: Session, user: User, mid: uuid.UUID, starred: bool | None = None, archived: bool | None = None,
+              important: bool | None = None, spam: bool | None = None) -> None:
+    """Per-reader flags on a message that is in the inbox folder (archived, important and spam messages stay in it; they are views).
+    Marking spam clears archived (so Not spam returns it to the Inbox); these flags are the reader's own and are never shown to the sender."""
     found = _recipient_row(db, user, "inbox", mid)
     if found is None:
         raise NotFound
@@ -286,6 +349,12 @@ def set_flags(db: Session, user: User, mid: uuid.UUID, starred: bool | None = No
         found[0].starred = starred
     if archived is not None:
         found[0].archived = archived
+    if important is not None:
+        found[0].important = important
+    if spam is not None:
+        found[0].spam = spam
+        if spam:
+            found[0].archived = False
     db.commit()
 
 
@@ -294,7 +363,7 @@ def summary(db: Session, user: User) -> dict:
     fid = _folder_id(db, user.id, "inbox")
     unread = db.scalar(select(func.count()).select_from(MessageRecipient).where(
         MessageRecipient.recipient_id == user.id, MessageRecipient.folder_id == fid,
-        MessageRecipient.is_read.is_(False), MessageRecipient.archived.is_(False)))
+        MessageRecipient.is_read.is_(False), MessageRecipient.archived.is_(False), MessageRecipient.spam.is_(False)))
     return {"inbox_unread": unread}
 
 
@@ -311,6 +380,9 @@ def _collect_garbage(db: Session, mid: uuid.UUID) -> None:
     msg = db.get(Message, mid)
     if msg is None or (msg.sender_id is not None and msg.sender_deleted_at is None):
         return
+    if db.scalar(select(func.count()).select_from(FederationJob).where(
+            FederationJob.message_id == mid, FederationJob.status.in_(("queued", "sending")))):
+        return          # still waiting to be delivered to a remote server
     if db.scalar(select(func.count()).select_from(MessageRecipient).where(MessageRecipient.message_id == mid)) == 0:
         db.delete(msg)
 
@@ -332,7 +404,7 @@ def delete_message(db: Session, user: User, folder: str, mid: uuid.UUID, now: da
     if found is None:
         raise NotFound
     row = found[0]
-    if folder in ("inbox", "archive", "starred"):
+    if folder in VIEWS:
         row.folder_id, row.deleted_at, row.archived = _folder_id(db, user.id, "trash"), now, False
         db.commit()
         return "trashed"

@@ -26,6 +26,21 @@
   var poll = { gen: 0, running: false, cursor: null, lastFull: 0 };
 
   function emit(type, id) { listeners.forEach(function (f) { try { f(type, id); } catch (e) { /* a view error must not stop syncing */ } }); }
+  // Delivery state of my messages to people on other servers. Polled while something is still pending, then left alone.
+  var deliveryTimers = {};
+  async function refreshDelivery(chatId) {
+    var c = chats[chatId];
+    if (!c || !c.members.some(function (m) { return m.remote; })) { return; }
+    clearTimeout(deliveryTimers[chatId]);
+    try {
+      var r = await M.request('GET', '/api/chats/' + chatId + '/delivery');
+      storeFor(chatId).delivery = r.states || {};
+      emit('chat', chatId);
+      var pending = Object.keys(r.states || {}).some(function (k) { return r.states[k] === 'queued' || r.states[k] === 'retrying'; });
+      if (pending) { deliveryTimers[chatId] = setTimeout(function () { refreshDelivery(chatId); }, 8000); }
+    } catch (e) { /* the next send or open tries again */ }
+  }
+
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function me() { return M.state.username; }
 
@@ -115,6 +130,19 @@
     return false;
   }
 
+  // Chats with a person on another server have different ids on the two servers, so the signed contents bind to a name both sides can
+  // compute: the two full addresses, sorted. A message copied into another conversation fails this check.
+  async function bindId(chatId) {
+    var c = chats[chatId], remote = c && c.members.filter(function (m) { return m.remote; })[0];
+    if (!remote) { return chatId; }
+    var own = await M.serverOnion();
+    return 'fed:' + [me() + '@' + own, remote.username].sort().join('|');
+  }
+  async function myAddress(chatId) {
+    var c = chats[chatId];
+    return c && c.members.some(function (m) { return m.remote; }) ? me() + '@' + (await M.serverOnion()) : me();
+  }
+
   async function decode(chatId, item) {
     var base = { seq: item.seq, sender: item.sender, expiresAt: item.expires_at ? Date.parse(item.expires_at) : null,
       createdAt: Date.parse(item.created_at), blobs: item.blobs || [], payload: null, signature: 'unverified', problem: null };
@@ -123,10 +151,10 @@
     var sk = await M.senderKey(item.sender);
     try {
       var r = await C.decryptObject({ armored: item.ciphertext, keys: M.state.unlocked, senderPublics: sk ? [sk.armored] : [] });
-      if (!validEvent(r.object, chatId)) { base.problem = 'invalid'; return base; }
+      if (!validEvent(r.object, await bindId(chatId))) { base.problem = 'invalid'; return base; }
       base.payload = r.object; base.signature = r.signature;
       base.senderVerified = !!(sk && sk.verified); base.senderChanged = !!(sk && sk.changed); base.senderFingerprint = sk ? sk.fingerprint : null;
-      base.mismatch = !!item.sender && r.object.from !== item.sender;    // the server says one sender, the signed contents say another
+      base.mismatch = !!item.sender && !M.sameAddress(r.object.from, item.sender, await M.serverOnion());    // the server says one sender, the signed contents say another
     } catch (e) { base.problem = 'undecryptable'; }
     return base;
   }
@@ -158,6 +186,7 @@
       await absorb(id, res.items, res.deleted_seqs);
       if (!s.loaded) { s.loaded = true; s.more = res.has_more; }
       emit('chat', id);
+      if (chats[id] && chats[id].members.some(function (m) { return m.remote; })) { refreshDelivery(id); }
       return res.items.length;
     });
   }
@@ -217,6 +246,7 @@
     });
     out.forEach(function (b) {
       if (b.reply) { var q = byId[b.reply]; b.replyTo = q ? { from: q.from, text: q.text, files: q.files.length } : null; }
+      if (b.mine && b.seq !== undefined && chat.members.some(function (m) { return m.remote; })) { b.delivery = (storeFor(chat.id).delivery || {})[b.seq] || 'queued'; }
       if (b.mine && b.seq !== undefined) { b.readBy = others(chat).filter(function (m) { return m.last_read_seq >= b.seq; }).map(function (m) { return m.username; }); }
     });
     return out.filter(function (b) { return b.problem || b.id; });
@@ -250,7 +280,8 @@
         var text = '';
         if (ev.payload && ev.payload.t === 'msg') { text = ev.payload.text || (ev.payload.files && ev.payload.files.length ? 'Attachment' : ''); }
         else if (ev.payload) { text = 'Message'; } else if (ev.problem === 'undecryptable') { text = 'Cannot decrypt'; }
-        previews[m.id] = (ev.payload && ev.payload.from !== m.sender ? 'Unverified: ' : (ev.payload && ev.payload.from === me() ? 'You: ' : '')) + text.slice(0, 120);
+        var ownOnion = await M.serverOnion();
+        previews[m.id] = (ev.payload && !M.sameAddress(ev.payload.from, m.sender, ownOnion) ? 'Unverified: ' : (ev.payload && M.sameAddress(ev.payload.from, me(), ownOnion) ? 'You: ' : '')) + text.slice(0, 120);
         changed = true;
       }
     }
@@ -346,7 +377,7 @@
         blobIds.push(up.id);
         fmeta.push({ blob: up.id, name: F.safeName(input[i].name), mime: cleaned.mime || 'application/octet-stream', size: cleaned.bytes.length });
       }
-      var payload = Object.assign({ v: 1, t: kind, id: uuid4(), chat: chatId, from: me(), ts: Date.now() }, fields);
+      var payload = Object.assign({ v: 1, t: kind, id: uuid4(), chat: await bindId(chatId), from: await myAddress(chatId), ts: Date.now() }, fields);
       if (kind === 'msg') { payload.files = fmeta; }
       var armored = await C.encryptObject({ signingKey: prep.id.signer, publics: prep.pubs, object: payload });
       try {
@@ -360,6 +391,7 @@
         s.max = Math.max(s.max, item.seq);
         c.last_seq = Math.max(c.last_seq, item.seq); c.my_last_read_seq = c.last_seq;
         emit('chat', chatId); emit('chats');
+        if (c.members.some(function (m) { return m.remote; })) { refreshDelivery(chatId); }
         return item;
       } catch (e) {
         if (e && e.status === 409 && e.detail === 'members_changed' && attempt === 0) { await refreshChat(chatId); continue; }   // re-encrypt to the new member set

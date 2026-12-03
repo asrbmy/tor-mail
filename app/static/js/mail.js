@@ -52,7 +52,7 @@
   // ---- account ------------------------------------------------------------------------------------------
   async function session() {
     var me = await request('GET', '/api/auth/me');
-    state.csrf = me.csrf_token; state.username = me.username; state.isAdmin = !!me.is_admin; emit();
+    state.csrf = me.csrf_token; state.username = me.username; state.isAdmin = !!me.is_admin; state.serverOnion = me.server_onion || null; emit();
     return me;
   }
   async function register(username, password, onProgress) {
@@ -141,6 +141,18 @@
     return { armored: rec.public_key, fingerprint: actual, changed: false, verified: !!(c[username] && c[username].verified) };
   }
 
+  // This server's own onion address, or null when federation is off. Used to write the sender as name@server.onion in mail to other servers.
+  async function serverOnion() {
+    if (state.serverOnion === undefined) { var me = await request('GET', '/api/auth/me'); state.serverOnion = me.server_onion || null; }
+    return state.serverOnion;
+  }
+  function isRemote(addr) { return String(addr).indexOf('@') !== -1; }
+  // `alice` and `alice@<our own onion>` are the same local person.
+  function sameAddress(a, b, own) {
+    function strip(x) { x = String(x || ''); return own && x.slice(-(own.length + 1)) === '@' + own ? x.slice(0, -(own.length + 1)) : x; }
+    return strip(a) === strip(b);
+  }
+
   // ---- mail -----------------------------------------------------------------------------------------------
   async function send(to, subject, body, opts) {
     opts = opts || {};
@@ -157,8 +169,10 @@
       var accept = (opts.acceptKeyChange || []).indexOf(names[i]) !== -1;
       recips.push((await fetchVerifiedKey(names[i], { acceptChange: accept })).armored);
     }
+    var own = await serverOnion();
+    var from = own && names.some(isRemote) ? state.username + '@' + own : state.username;   // recipients on other servers need the full address
     var armored = await C.encryptMessage({ signingKey: signer, senderPublic: mine.public_key, recipientPublics: recips,
-      from: state.username, to: names, subject: subject, body: body });
+      from: from, to: names, subject: subject, body: body });
     return request('POST', '/api/messages', { recipients: names, ciphertext: armored });
   }
 
@@ -174,14 +188,16 @@
       } catch (e) { senderPub = null; delete keyCache[claimedSender]; }
     }
     var out = await C.decryptMessage({ armored: item.ciphertext, keys: state.unlocked, senderPublic: senderPub });
-    var p = out.payload;
+    var p = out.payload, own = await serverOnion();
     return {
       id: item.id, subject: p.subject, body: p.body, to: p.to, from: p.from, sentAt: p.client_ts,
       signature: out.signature,                                  // 'valid' only if signed by the sender's current key
       senderFingerprint: senderFpr,
       senderKeyChanged: senderChanged,                           // sender's key differs from the one you pinned
       senderKeyVerified: senderVerified,                         // user compared the fingerprint out of band
-      senderMismatch: !!claimedSender && p.from !== claimedSender,   // server says one sender, signed contents say another
+      senderMismatch: !!claimedSender && !sameAddress(p.from, claimedSender, own),   // server says one sender, signed contents say another
+      remote: item.remote || [],      // delivery state per recipient on other servers (sent mail only)
+      senderServer: claimedSender && isRemote(claimedSender) ? claimedSender.split('@')[1] : null,   // set when the sender is on another server
     };
   }
 
@@ -251,7 +267,7 @@
     saveDraft: saveDraft, openDraft: openDraft,
     listDrafts: function () { return request('GET', '/api/drafts'); }, getDraft: function (id) { return request('GET', '/api/drafts/' + id); },
     deleteDraft: function (id) { return request('DELETE', '/api/drafts/' + id); },
-    send: send, open: open, list: list, identity: identity, recipientKeys: recipientKeys, senderKey: senderKey,
+    send: send, open: open, list: list, identity: identity, recipientKeys: recipientKeys, senderKey: senderKey, serverOnion: serverOnion, sameAddress: sameAddress, isRemote: isRemote,
     del: function (folder, id) { return request('DELETE', '/api/mailbox/' + folder + '/' + id); },
     setRead: function (id, v) { return request('POST', '/api/mailbox/inbox/' + id + '/read', { is_read: v }); },
   };
