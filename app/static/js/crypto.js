@@ -4,7 +4,9 @@
  * only chooses parameters and checks results.
  *
  * Plaintext layout (JSON, then signed and encrypted as one OpenPGP message):
- *   { v: 1, from, to: [...], subject, body, client_ts }
+ *   { v: 1, from, to: [...], subject, body, client_ts, thread }
+ * `thread` is a random 128-bit hex id chosen by the sender's browser and carried by replies; it is inside the signed, encrypted payload,
+ * so the server cannot group or see conversations. Only messages that share a signed thread id are grouped (never guessed from subjects).
  * so the server never sees subject, body, or the recipient list.
  */
 (function (root) {
@@ -89,10 +91,17 @@
     return opened;
   }
 
+  var THREAD_RE = /^[0-9a-f]{32}$/;
+  function newThreadId() {
+    var b = new Uint8Array(16); root.crypto.getRandomValues(b);
+    return Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+  }
+
   function validatePayload(p) {
     var ok = p && p.v === 1 && typeof p.from === 'string' && Array.isArray(p.to) && p.to.every(function (x) { return typeof x === 'string'; }) &&
       typeof p.subject === 'string' && typeof p.body === 'string' && typeof p.client_ts === 'number';
     if (!ok) { throw new Error('Malformed message contents'); }
+    p.thread = typeof p.thread === 'string' && THREAD_RE.test(p.thread) ? p.thread : null;     // an invalid or missing id just means "not threaded"
     return p;
   }
 
@@ -107,7 +116,8 @@
       var k = await readPublicKey(armoredKeys[i]);
       if (!seen[fingerprintOf(k)]) { seen[fingerprintOf(k)] = 1; keys.push(k); }
     }
-    var payload = { v: 1, from: args.from, to: args.to, subject: args.subject, body: args.body, client_ts: Date.now() };
+    var payload = { v: 1, from: args.from, to: args.to, subject: args.subject, body: args.body, client_ts: Date.now(),
+      thread: typeof args.thread === 'string' && THREAD_RE.test(args.thread) ? args.thread : newThreadId() };
     var message = await pgp.createMessage({ text: JSON.stringify(payload) });
     return pgp.encrypt({ message: message, encryptionKeys: keys, signingKeys: args.signingKey, format: 'armored' });
   }
@@ -215,6 +225,7 @@
     MIN_PASSPHRASE: MIN_PASSPHRASE, checkPassphrase: checkPassphrase, generateKey: generateKey,
     readPublicKey: readPublicKey, fingerprintOf: fingerprintOf, formatFingerprint: formatFingerprint,
     isPassphraseProtected: isPassphraseProtected, privateFingerprint: privateFingerprint, unlock: unlock,
+    newThreadId: newThreadId, isThreadId: function (s) { return typeof s === 'string' && THREAD_RE.test(s); },
     encryptMessage: encryptMessage, decryptMessage: decryptMessage, solvePow: solvePow,
     encryptObject: encryptObject, decryptObject: decryptObject, encryptBytes: encryptBytes, decryptBytes: decryptBytes,
   };

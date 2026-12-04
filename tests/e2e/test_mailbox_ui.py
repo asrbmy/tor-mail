@@ -229,3 +229,41 @@ def test_labels_are_encrypted_filterable_searchable_and_survive_reload(make, tmp
     con = sqlite3.connect(server["db"])
     assert con.execute("select version from mail_labels").fetchone()[0] == 3     # add, remove, delete: three saves
     con.close()
+
+
+def test_replies_share_a_signed_thread_and_the_list_can_group_them(make, tmp_path, server):
+    import sqlite3
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    send_mail(a, "bobby", "plan")
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    b.page.click("[data-role=subject]:text-is('plan')")
+    wait(b.page, "document.querySelector('[data-role=reply]') && !document.querySelector('[data-role=reply]').hidden && document.querySelector('[data-role=reply]').href.includes('thread=')", timeout=30000)
+    reply_href = b.page.get_attribute("[data-role=reply]", "href")
+    thread = reply_href.split("thread=")[1].split("&")[0]
+    assert len(thread) == 32 and all(c in "0123456789abcdef" for c in thread)
+    for text in ("first reply", "second reply"):                  # two replies to the same message
+        b.page.click("[data-role=reply]")
+        wait(b.page, "document.querySelector('#compose-body')")
+        b.page.fill("#compose-body", text)
+        b.page.click("[data-role=send]")
+        wait(b.page, "document.body.textContent.includes('Delivered to alice')", timeout=60000)
+        goto_link(b, "/inbox")
+        b.page.click("[data-role=subject]:text-is('plan')")
+        wait(b.page, "document.querySelector('[data-role=reply]') && document.querySelector('[data-role=reply]').href.includes('thread=')", timeout=30000)
+    send_mail(b, "alice", "Re: plan")                           # same subject, but a new, unrelated conversation
+    a.page.evaluate("window.TorMail.session()")
+    open_box(a, "/inbox")
+    assert subjects(a.page) == ["Re: plan", "Re: plan", "Re: plan"]
+    assert a.page.is_visible("[data-role=group]")
+    a.page.check("[data-role=group]")
+    wait(a.page, "document.querySelectorAll('.msg:not([hidden])').length === 2")
+    badges = a.page.evaluate("[...document.querySelectorAll('.msg:not([hidden]) [data-role=threadcount]:not([hidden])')].map(e => e.textContent)")
+    assert badges == ["2 in conversation"]                      # the unrelated "Re: plan" is not merged by subject
+    a.page.uncheck("[data-role=group]")
+    wait(a.page, "document.querySelectorAll('.msg:not([hidden])').length === 3")
+    # the server never sees the id: it is inside the encrypted payload
+    con = sqlite3.connect(server["db"])
+    blobs = [r[0] for r in con.execute("select ciphertext from messages")]
+    con.close()
+    assert blobs and not any(thread.encode() in x for x in blobs)

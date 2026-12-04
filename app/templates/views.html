@@ -106,6 +106,8 @@
     <button type="button" class="danger small" data-bulk="delete">Delete</button>
   </div>
   <label class="check unreadonly" data-role="unreadwrap"><input type="checkbox" data-role="unreadonly"><span>Show unread only</span></label>
+  <label class="check unreadonly" data-role="groupwrap"><input type="checkbox" data-role="group"><span>Group conversations</span></label>
+  <p class="hint" data-role="grouphint" hidden>Shows the newest message of each conversation among the messages loaded here. Actions apply to the message shown. Only messages that share a signed conversation id are grouped.</p>
   <p data-role="count" aria-live="polite"></p>
   <ul class="msglist" data-role="list"></ul>
   <p data-role="empty" class="empty" hidden>No messages here.</p>
@@ -119,6 +121,7 @@
     <div class="msg-main">
       <a class="msg-link" href="#" data-link><span data-role="subject"></span></a>
       <span class="badge" data-role="unread" hidden>Unread</span>
+      <span class="badge" data-role="threadcount" hidden></span>
     </div>
     <p class="msg-meta" data-role="meta"></p>
     <p class="msg-labels" data-role="labels" hidden></p>

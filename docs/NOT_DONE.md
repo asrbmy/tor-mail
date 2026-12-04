@@ -20,7 +20,7 @@ Written so nobody (including the operator) assumes more than exists. Tor-Mail is
 - Remote key authenticity rests on the remote server + first-use pinning + people comparing fingerprints.
 
 ## Admin panel and advanced email/chat prompt
-- Mail: threading/conversations, scheduled send, undo send.
+- Mail: scheduled send, undo send. Threading is partial (see below).
 - Mail search exists but is in-browser only: it matches sender, subject and body of messages already loaded and decrypted in the session. The server cannot search ciphertext, so older unloaded mail is not searched.
 - Chat: folders, scheduled messages, message forwarding.
 - Groups: descriptions, avatars, fine-grained permissions, invitations.
@@ -35,3 +35,6 @@ Written so nobody (including the operator) assumes more than exists. Tor-Mail is
 
 ## Labels (built, with limits)
 Labels are one document per user, encrypted and signed in the browser to the user's own key (`mail_labels`: owner, ciphertext, size, version, time). The server cannot read label names or which message carries them, and stale saves from a second tab are refused (409) and retried by the client. Limits: labels are applied to messages in Inbox/Archive/Starred/Important/Spam views only; at most 50 labels, 30 characters each, 5000 labelled messages; label assignments for messages that were later deleted are not cleaned up; the server still sees how often and how large the document changes; labels work only while the key is unlocked and are not shared with other devices' offline state beyond the stored document; no per-label counts in the sidebar.
+
+## Threading (built, partial)
+New messages carry a random 128-bit conversation id inside the signed, encrypted payload; replies made with the Reply button keep it. The list has a "Group conversations" toggle showing the newest message per id with an "N in conversation" count. Limits: grouping covers only messages already loaded in that folder (Inbox and Sent are separate lists, so a conversation is not merged across them); there is no conversation reading view; messages sent before this version, or replies typed as a new message, are not threaded (subjects are deliberately never used to guess); any participant can reuse an id, so a thread only shows messages that someone who knew the id signed, each still labelled with its own sender; actions on a grouped row apply to the message shown only; the grouping toggle is not remembered.

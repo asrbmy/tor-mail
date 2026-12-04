@@ -172,7 +172,7 @@
     var own = await serverOnion();
     var from = own && names.some(isRemote) ? state.username + '@' + own : state.username;   // recipients on other servers need the full address
     var armored = await C.encryptMessage({ signingKey: signer, senderPublic: mine.public_key, recipientPublics: recips,
-      from: from, to: names, subject: subject, body: body });
+      from: from, to: names, subject: subject, body: body, thread: opts.thread });
     return request('POST', '/api/messages', { recipients: names, ciphertext: armored });
   }
 
@@ -190,7 +190,7 @@
     var out = await C.decryptMessage({ armored: item.ciphertext, keys: state.unlocked, senderPublic: senderPub });
     var p = out.payload, own = await serverOnion();
     return {
-      id: item.id, subject: p.subject, body: p.body, to: p.to, from: p.from, sentAt: p.client_ts,
+      id: item.id, subject: p.subject, body: p.body, to: p.to, from: p.from, sentAt: p.client_ts, thread: p.thread || null,
       signature: out.signature,                                  // 'valid' only if signed by the sender's current key
       senderFingerprint: senderFpr,
       senderKeyChanged: senderChanged,                           // sender's key differs from the one you pinned
@@ -206,7 +206,7 @@
   async function saveDraft(id, fields) {
     var me = await identity();
     var armored = await C.encryptObject({ signingKey: me.signer, publics: [me.publicKey],
-      object: { v: 1, kind: 'draft', to: String(fields.to || ''), subject: String(fields.subject || ''), body: String(fields.body || ''), saved: Date.now() } });
+      object: { v: 1, kind: 'draft', to: String(fields.to || ''), subject: String(fields.subject || ''), body: String(fields.body || ''), thread: C.isThreadId(fields.thread) ? fields.thread : null, saved: Date.now() } });
     return id ? request('PUT', '/api/drafts/' + id, { ciphertext: armored }) : request('POST', '/api/drafts', { ciphertext: armored });
   }
   async function openDraft(item) {
@@ -214,7 +214,7 @@
     var out = await C.decryptObject({ armored: item.ciphertext, keys: state.unlocked, senderPublics: [me.publicKey] });
     var o = out.object;
     if (out.signature !== 'valid' || o.kind !== 'draft') { throw new Error('This draft was not written by your key.'); }
-    return { id: item.id, to: String(o.to || ''), subject: String(o.subject || ''), body: String(o.body || ''), saved: o.saved || null, updatedAt: item.updated_at };
+    return { id: item.id, to: String(o.to || ''), subject: String(o.subject || ''), body: String(o.body || ''), thread: C.isThreadId(o.thread) ? o.thread : null, saved: o.saved || null, updatedAt: item.updated_at };
   }
 
 

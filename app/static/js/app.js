@@ -353,7 +353,7 @@
     var folder = args[0], node = clone('v-mailbox');
     role(node, 'title').textContent = FOLDER_TITLE[folder];
     var listEl = role(node, 'list'), countEl = role(node, 'count'), emptyEl = role(node, 'empty'), moreBtn = role(node, 'more');
-    var items = [], nodes = {}, cursor = null, loaded = false, query = '', unread = null, dead = false, decrypting = false, lab = { labels: [], assign: {} }, labelPick = '', labelsTried = false;
+    var items = [], nodes = {}, cursor = null, loaded = false, query = '', unread = null, dead = false, decrypting = false, lab = { labels: [], assign: {} }, labelPick = '', labelsTried = false, grouped = false;
 
     function matches(it, q) {
       var v = it.view, raw = it.raw;
@@ -390,12 +390,24 @@
     }
 
     function refresh() {
-      var q = query.trim().toLowerCase(), shown = 0;
+      var q = query.trim().toLowerCase(), shown = 0, okFlags = [], newest = {}, size = {};
       items.forEach(function (it) {
+        var ok = (!q || matches(it, q)) && !(onlyUnread && it.raw.is_read) && (!labelPick || (lab.assign[it.raw.id] || []).indexOf(labelPick) !== -1);
+        okFlags.push(ok);
+        var t = grouped && ok && it.view && it.view.thread;
+        if (t) {
+          size[t] = (size[t] || 0) + 1;
+          var when = Date.parse(it.raw.delivered_at || it.raw.created_at) || 0;
+          if (!newest[t] || when > newest[t].when) { newest[t] = { when: when, id: it.raw.id }; }
+        }
+      });
+      items.forEach(function (it, i) {
         var li = nodes[it.raw.id];
         if (!li) { return; }
         fill(li, it);
-        var ok = (!q || matches(it, q)) && !(onlyUnread && it.raw.is_read) && (!labelPick || (lab.assign[it.raw.id] || []).indexOf(labelPick) !== -1);
+        var t = grouped && it.view && it.view.thread, ok = okFlags[i] && !(t && newest[t] && newest[t].id !== it.raw.id);
+        var tc = role(li, 'threadcount'), n = t && ok ? size[t] : 0;
+        tc.hidden = n < 2; tc.textContent = n >= 2 ? n + ' in conversation' : '';
         li.hidden = !ok;
         if (ok) { shown++; }
       });
@@ -490,6 +502,7 @@
       }));
     });
     role(node, 'unreadwrap').hidden = !MAIL;
+    role(node, 'group').addEventListener('change', function (ev) { grouped = ev.target.checked; role(node, 'grouphint').hidden = !grouped; refresh(); });
     role(node, 'unreadonly').addEventListener('change', function (ev) { onlyUnread = ev.target.checked; refresh(); });
 
     var labelWrap = role(node, 'labelfilterwrap'), labelSel = role(node, 'labelfilter'), labelBox = role(node, 'labelbox'), labelName = role(node, 'labelname'), labelList = role(node, 'labellist'), delLabel = role(node, 'dellabel');
@@ -565,14 +578,15 @@
     async function loadDraft() {
       if (!draftId || !M.state.unlocked.length) { return; }
       var d = await M.openDraft(await M.getDraft(draftId));
-      to.value = d.to; subj.value = d.subject; body.value = d.body; say('Draft loaded.');
+      to.value = d.to; subj.value = d.subject; body.value = d.body; threadId = d.thread || threadId; say('Draft loaded.');
     }
+    var threadId = C.isThreadId(params.get('thread')) ? params.get('thread') : null;     // set when replying: keeps the conversation together
     mountUnlock(role(node, 'unlock'), loadDraft);
     loadDraft().catch(onError);
     saveBtn.addEventListener('click', guard(async function () {
       if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
       if (!to.value.trim() && !subj.value.trim() && !body.value.trim()) { throw new Error('There is nothing to save yet.'); }
-      var r = await M.saveDraft(draftId, { to: to.value, subject: subj.value, body: body.value });
+      var r = await M.saveDraft(draftId, { to: to.value, subject: subj.value, body: body.value, thread: threadId });
       if (!draftId) { draftId = r.id; discardBtn.hidden = false; history.replaceState(null, '', '/compose?draft=' + encodeURIComponent(draftId)); }
       say('Draft saved (encrypted to your key).');
     }));
@@ -594,7 +608,8 @@
       var btn = role(node, 'send');
       btn.disabled = true; say('Encrypting and sending...');
       try {
-        var res = await M.send(names, subj.value, body.value, { acceptKeyChange: accept });
+        var res = await M.send(names, subj.value, body.value, { acceptKeyChange: accept, thread: threadId });
+        threadId = null;
         to.value = ''; subj.value = ''; body.value = '';
         if (draftId) { try { await M.deleteDraft(draftId); } catch (e2) { /* the draft may already be gone */ } draftId = null; discardBtn.hidden = true; history.replaceState(null, '', '/compose'); }
         role(node, 'keychange').hidden = true; role(node, 'keychange-ok').checked = false; changed = [];
@@ -690,7 +705,7 @@
       reply.hidden = folder === 'sent' || !raw.sender;
       if (!reply.hidden) {
         var subject = /^re:/i.test(v.subject) ? v.subject : 'Re: ' + v.subject;
-        reply.setAttribute('href', '/compose?to=' + encodeURIComponent(raw.sender) + '&subject=' + encodeURIComponent(subject.slice(0, 300)));
+        reply.setAttribute('href', '/compose?to=' + encodeURIComponent(raw.sender) + '&subject=' + encodeURIComponent(subject.slice(0, 300)) + (v.thread ? '&thread=' + v.thread : ''));
       }
     }
 
