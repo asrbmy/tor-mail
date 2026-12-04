@@ -129,6 +129,26 @@ class DraftIn(Strict):
     ciphertext: str = Field(max_length=700_000)
 
 
+class LabelsIn(Strict):
+    ciphertext: str = Field(max_length=700_000)
+    base_version: int = Field(ge=0)
+
+
+@router.get("/labels")
+def get_labels(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    return svc.get_labels(db, auth.user)
+
+
+@router.put("/labels")
+def put_labels(body: LabelsIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        return svc.put_labels(db, request.app.state.settings, auth.user, body.ciphertext, body.base_version)
+    except svc.LabelsConflict as e:
+        raise HTTPException(409, f"Your labels changed elsewhere (version {e.current}). Reload and try again.") from None
+    except svc.MailboxError as e:
+        raise HTTPException(422, str(e)) from None
+
+
 @router.get("/drafts")
 def list_drafts(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
     return svc.list_drafts(db, auth.user)

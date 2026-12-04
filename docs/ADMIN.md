@@ -47,11 +47,14 @@ Implemented once in `auth.purge_account`, used for self-deletion (with password)
 ## Authenticator codes (TOTP) for administrators
     docker compose exec app python -m scripts.admin mfa-enroll alice     # prints the secret and an otpauth:// URI once
     docker compose exec app python -m scripts.admin mfa-remove alice
+    docker compose exec app python -m scripts.admin mfa-seal            # seal secrets stored by older versions
 Standard RFC 6238 codes (HMAC-SHA1, 30 s, 6 digits, checked against the RFC test vectors). Once enrolled, sign-in asks for the code, but only after the password was correct, so a wrong password reveals nothing
 about it. A code works once (replay is refused), wrong codes are throttled on their own counter (the password check clears the password counter, so a shared counter would let someone who knows the password guess codes freely),
 and failures are audited without the code. Set `TORMAIL_REQUIRE_ADMIN_MFA=true` to deny `/api/admin` to any administrator without an authenticator. Only administrators can enrol, only from the server.
-Limits: the secret is stored in the database in the clear (no new encryption scheme was invented for it), so an attacker who copies the database can generate codes; the factor protects against a stolen or guessed password and against a stolen
-session being re-used to sign in, not against database compromise. Deleting an account or removing an administrator asks for the password only, not the code. Ordinary users cannot enrol. Lost device: run `mfa-enroll` again.
+Storage: the secret is sealed (AES-256-GCM from the `cryptography` package, key derived with HKDF-SHA256 from `TORMAIL_SECRET_KEY`, bound to the account) before it goes into the database, so a database copy or backup alone does not reveal it.
+Limits: someone who has the database AND the server's environment (the key) can still generate codes, so the factor still protects against a stolen or guessed password and a re-used session, not against full server compromise.
+**Changing `TORMAIL_SECRET_KEY` makes sealed secrets unreadable: administrators with an authenticator are then refused at sign-in (and an error is logged) until you run `mfa-enroll` again.** Without a configured key (development only; production refuses to start) the secret is stored unsealed.
+Secrets stored by older versions keep working and are sealed on the next successful sign-in; `mfa-seal` seals them all at once. Deleting an account or removing an administrator asks for the password only, not the code. Ordinary users cannot enrol. Lost device: run `mfa-enroll` again.
 
 ## Re-authentication
 Deleting an account and removing an administrator require the acting administrator's own password in the request. A wrong password is refused (403), written to the audit log as a denied `reauth`, and counted as a failed sign-in;

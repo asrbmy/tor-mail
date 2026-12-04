@@ -443,3 +443,26 @@ def test_trashing_a_spam_message_works_and_unknown_view_is_rejected(trio):
     assert b[0].delete(f"/api/mailbox/spam/{mid}", headers=b[1]).status_code == 200
     assert ids(b, "spam") == [] and ids(b, "trash") == [mid]
     assert b[0].get("/api/mailbox/junk").status_code == 422
+
+
+# ---- encrypted labels document -------------------------------------------------------------------------
+
+
+def test_labels_document_is_private_versioned_and_refuses_plaintext(trio, app, tmp_path):
+    a, m = trio["alice"], trio["mallory"]
+    assert a[0].get("/api/labels").json() == {"version": 0, "ciphertext": None}
+    put = lambda who, tag, base: who[0].put("/api/labels", headers=who[1], json={"ciphertext": armor(tag), "base_version": base})
+    assert put(a, "labels one", 0).json() == {"version": 1}
+    assert "labels one" in a[0].get("/api/labels").json()["ciphertext"]
+    assert put(a, "stale write", 0).status_code == 409                       # a second tab that did not see version 1
+    assert "labels one" in a[0].get("/api/labels").json()["ciphertext"]      # and it changed nothing
+    assert put(a, "labels two", 1).json() == {"version": 2}
+    assert m[0].get("/api/labels").json() == {"version": 0, "ciphertext": None}   # nobody else sees it
+    assert put(m, "mallory", 0).json() == {"version": 1}
+    assert "labels two" in a[0].get("/api/labels").json()["ciphertext"]
+    assert a[0].put("/api/labels", headers=a[1], json={"ciphertext": "work, family", "base_version": 2}).status_code == 422
+    assert a[0].put("/api/labels", json={"ciphertext": armor(), "base_version": 2}).status_code == 403
+    assert a[0].put("/api/labels", headers=a[1], json={"ciphertext": armor(), "base_version": -1}).status_code == 422
+    big = "-----BEGIN PGP MESSAGE-----\n\n" + "A" * (app.state.settings.max_labels_bytes + 10) + "\n-----END PGP MESSAGE-----"
+    assert a[0].put("/api/labels", headers=a[1], json={"ciphertext": big, "base_version": 2}).status_code in (413, 422)
+    assert new_client(app).get("/api/labels").status_code == 401

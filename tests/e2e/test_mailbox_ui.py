@@ -184,3 +184,48 @@ def test_search_matches_decrypted_subject_and_body_and_stays_in_browser(make, tm
     b.page.fill("#search", "")
     wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 2")
     assert not [u for u in seen if "quokka" in u.lower() or "zzz-nothing" in u.lower()]
+
+
+def test_labels_are_encrypted_filterable_searchable_and_survive_reload(make, tmp_path, server):
+    import sqlite3
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    for s in ("rent", "party"):
+        send_mail(a, "bobby", s)
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    assert subjects(b.page) == ["party", "rent"]
+    b.page.check(".msg:has([data-role=subject]:text-is('rent')) [data-role=sel]")
+    b.page.fill("[data-role=labelname]", "Money matters")
+    b.page.click("[data-bulk=label]")
+    wait(b.page, "[...document.querySelectorAll('.msg-labels .badge')].some(e => e.textContent === 'Money matters')")
+    # the server holds one opaque blob; neither the label name nor anything else readable is in it
+    con = sqlite3.connect(server["db"])
+    rows = con.execute("select ciphertext, version from mail_labels").fetchall()
+    con.close()
+    assert len(rows) == 1 and rows[0][1] == 1 and b"BEGIN PGP MESSAGE" in rows[0][0] and b"Money" not in rows[0][0] and b"rent" not in rows[0][0]
+    # filter and search by label
+    b.page.select_option("[data-role=labelfilter]", "Money matters")
+    wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 1")
+    assert subjects(b.page) == ["rent"]
+    b.page.select_option("[data-role=labelfilter]", "")
+    b.page.fill("#search", "money")
+    wait(b.page, "document.querySelectorAll('.msg:not([hidden])').length === 1")
+    b.page.fill("#search", "")
+    # reload: the label comes back from the encrypted document after the key is unlocked
+    b.page.goto(b.base + "/keys")                           # a full page load drops the unlocked key
+    b.unlock_ui()
+    wait(b.page, "document.querySelector('#unlock-state') && document.querySelector('#unlock-state').textContent.includes('Unlocked')")
+    open_box(b, "/inbox")
+    wait(b.page, "[...document.querySelectorAll('.msg-labels .badge')].some(e => e.textContent === 'Money matters')", timeout=30000)
+    # remove it again from the message, then delete the label itself
+    b.page.check(".msg:has([data-role=subject]:text-is('rent')) [data-role=sel]")
+    b.page.fill("[data-role=labelname]", "money matters")      # names are matched case-insensitively
+    b.page.click("[data-bulk=unlabel]")
+    wait(b.page, "![...document.querySelectorAll('.msg-labels:not([hidden])')].length")
+    b.page.once("dialog", lambda d: d.accept())
+    b.page.select_option("[data-role=labelfilter]", "Money matters")
+    b.page.click("[data-role=dellabel]")
+    wait(b.page, "document.querySelector('[data-role=labelfilterwrap]').hidden && document.querySelectorAll('.msg:not([hidden])').length === 2")
+    con = sqlite3.connect(server["db"])
+    assert con.execute("select version from mail_labels").fetchone()[0] == 3     # add, remove, delete: three saves
+    con.close()

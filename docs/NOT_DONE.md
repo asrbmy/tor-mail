@@ -20,15 +20,18 @@ Written so nobody (including the operator) assumes more than exists. Tor-Mail is
 - Remote key authenticity rests on the remote server + first-use pinning + people comparing fingerprints.
 
 ## Admin panel and advanced email/chat prompt
-- Mail: labels (names would be user content; needs an encrypted-per-user design, not a plain server column), threading/conversations, scheduled send, undo send.
+- Mail: threading/conversations, scheduled send, undo send.
 - Mail search exists but is in-browser only: it matches sender, subject and body of messages already loaded and decrypted in the session. The server cannot search ciphertext, so older unloaded mail is not searched.
 - Chat: folders, scheduled messages, message forwarding.
 - Groups: descriptions, avatars, fine-grained permissions, invitations.
 - Contacts book and global (local, in-browser) search.
 - Keys: revocation, encrypted key backup, extra rotation tools.
-- Alerts: push/email notifications. MFA for ordinary users (admins have TOTP). Admin TOTP secret is stored unencrypted in the database.
+- Alerts: push/email notifications. MFA for ordinary users (admins have TOTP). Admin TOTP secrets are sealed with a key derived from TORMAIL_SECRET_KEY (stops database-only leaks; not full server compromise; key rotation requires re-enrolling).
 
 ## Security / scale prompts
 - Independent security audit; reproducible client builds; stronger protection against a malicious server shipping altered JavaScript (E2EE can be defeated that way).
 - Object storage for attachments, PgBouncer, multi-instance load test, Locust/k6 suite, transactional outbox beyond federation, cheaper `list_chats` last-message queries.
 - No forward secrecy; operators can see metadata (who writes to whom, sizes, times); Tor hides locations, not that.
+
+## Labels (built, with limits)
+Labels are one document per user, encrypted and signed in the browser to the user's own key (`mail_labels`: owner, ciphertext, size, version, time). The server cannot read label names or which message carries them, and stale saves from a second tab are refused (409) and retried by the client. Limits: labels are applied to messages in Inbox/Archive/Starred/Important/Spam views only; at most 50 labels, 30 characters each, 5000 labelled messages; label assignments for messages that were later deleted are not cleaned up; the server still sees how often and how large the document changes; labels work only while the key is unlocked and are not shared with other devices' offline state beyond the stored document; no per-label counts in the sidebar.

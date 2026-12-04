@@ -217,6 +217,65 @@
     return { id: item.id, to: String(o.to || ''), subject: String(o.subject || ''), body: String(o.body || ''), saved: o.saved || null, updatedAt: item.updated_at };
   }
 
+
+  // ---- labels ---------------------------------------------------------------------------------------------
+  // Your label names and which messages carry them live in ONE document, encrypted and signed in this browser to your own key.
+  // The server stores it as an opaque blob with a version number, so it cannot learn what you call things or which mail you filed.
+  var LABEL_NAME_MAX = 30, LABEL_MAX = 50, LABEL_ASSIGN_MAX = 5000;
+  var labelDoc = null;
+  function cleanLabel(name) { return String(name || '').replace(/\s+/g, ' ').trim(); }
+  async function loadLabels() {
+    var r = await request('GET', '/api/labels');
+    if (!r.ciphertext) { labelDoc = { version: 0, labels: [], assign: {} }; return labelDoc; }
+    var me = await identity();
+    var out = await C.decryptObject({ armored: r.ciphertext, keys: state.unlocked, senderPublics: [me.publicKey] });
+    var o = out.object;
+    if (out.signature !== 'valid' || o.kind !== 'labels' || !Array.isArray(o.labels) || typeof o.assign !== 'object' || !o.assign) { throw new Error('Your labels were not written by your key.'); }
+    labelDoc = { version: r.version, labels: o.labels.map(String), assign: o.assign };
+    return labelDoc;
+  }
+  // mutate(doc) edits a fresh copy of the document; if another tab saved first the server answers 409 and we reload and apply it again.
+  async function changeLabels(mutate) {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      var doc = await loadLabels();
+      mutate(doc);
+      Object.keys(doc.assign).forEach(function (id) { if (!doc.assign[id].length) { delete doc.assign[id]; } });
+      if (doc.labels.length > LABEL_MAX) { throw new Error('You can have at most ' + LABEL_MAX + ' labels.'); }
+      if (Object.keys(doc.assign).length > LABEL_ASSIGN_MAX) { throw new Error('Too many labelled messages. Remove some labels first.'); }
+      var me = await identity();
+      var armored = await C.encryptObject({ signingKey: me.signer, publics: [me.publicKey],
+        object: { v: 1, kind: 'labels', labels: doc.labels, assign: doc.assign, saved: Date.now() } });
+      try {
+        var r = await request('PUT', '/api/labels', { ciphertext: armored, base_version: doc.version });
+        doc.version = r.version; labelDoc = doc;
+        return doc;
+      } catch (e) { if (!(e && e.status === 409)) { throw e; } }
+    }
+    throw new Error('Your labels keep changing in another tab. Try again.');
+  }
+  // Add (or remove) one label on a set of message ids.
+  function setLabel(ids, name, on) {
+    name = cleanLabel(name);
+    if (!name) { return Promise.reject(new Error('Type a label name.')); }
+    if (name.length > LABEL_NAME_MAX) { return Promise.reject(new Error('Label names are at most ' + LABEL_NAME_MAX + ' characters.')); }
+    return changeLabels(function (doc) {
+      var known = doc.labels.some(function (l) { return l.toLowerCase() === name.toLowerCase(); });
+      var canon = known ? doc.labels.filter(function (l) { return l.toLowerCase() === name.toLowerCase(); })[0] : name;
+      if (on && !known) { doc.labels.push(name); }
+      ids.forEach(function (id) {
+        var cur = (doc.assign[id] || []).filter(function (l) { return l !== canon; });
+        if (on) { cur.push(canon); }
+        doc.assign[id] = cur;
+      });
+    });
+  }
+  function deleteLabel(name) {
+    return changeLabels(function (doc) {
+      doc.labels = doc.labels.filter(function (l) { return l !== name; });
+      Object.keys(doc.assign).forEach(function (id) { doc.assign[id] = doc.assign[id].filter(function (l) { return l !== name; }); });
+    });
+  }
+
   // ---- helpers for chat -------------------------------------------------------------------------------------
   // Your signing key and public key, checked against the fingerprint the server holds.
   async function identity() {
@@ -265,6 +324,7 @@
     getMyKey: getMyKey, putMyKey: putMyKey, deleteServerBackup: deleteServerBackup, fetchServerBackup: fetchServerBackup,
     fetchVerifiedKey: fetchVerifiedKey, contacts: contacts, markVerified: markVerified,
     saveDraft: saveDraft, openDraft: openDraft,
+    loadLabels: loadLabels, setLabel: setLabel, deleteLabel: deleteLabel, cleanLabel: cleanLabel,
     listDrafts: function () { return request('GET', '/api/drafts'); }, getDraft: function (id) { return request('GET', '/api/drafts/' + id); },
     deleteDraft: function (id) { return request('DELETE', '/api/drafts/' + id); },
     send: send, open: open, list: list, identity: identity, recipientKeys: recipientKeys, senderKey: senderKey, serverOnion: serverOnion, sameAddress: sameAddress, isRemote: isRemote,

@@ -86,3 +86,15 @@ class Draft(Base):
     ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class MailLabels(Base):
+    """One opaque, encrypted document per user holding their label names and which messages carry them. The browser encrypts it to the
+    owner's own key; the server sees only the owner, size, a version counter (to stop two tabs overwriting each other) and the time."""
+    __tablename__ = "mail_labels"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

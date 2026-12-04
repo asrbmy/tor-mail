@@ -14,7 +14,9 @@ from pathlib import Path
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
+from app.config import Settings
 from app.models import (AppSetting, AuditLog, Chat, ChatBlob, ChatMessage, Message, MessageRecipient, SecurityEvent, User, UserSession, utcnow)
+from app.security import secretbox
 from app.services import audit
 
 EVENT_RETENTION = timedelta(days=30)
@@ -242,16 +244,38 @@ def set_admin(db: Session, username: str, role: str | None) -> None:
     db.commit()
 
 
-def mfa_enroll(db: Session, username: str) -> tuple[str, str]:
+def _seal_totp(settings: Settings, user: User, secret: str) -> str:
+    if not settings.secret_key:                   # only possible outside production, where the key is random per process and sealing would lock admins out on restart
+        return secret
+    return secretbox.seal(settings.secret_key, "totp", str(user.id), secret)
+
+
+def mfa_enroll(db: Session, settings: Settings, username: str) -> tuple[str, str]:
     """Server command line only. Returns (secret, otpauth URI), shown once. Replaces any earlier authenticator."""
     from app.security import totp
     target = _target(db, username)
     if not target.is_admin:
         raise Refused("Only administrator accounts use an authenticator.")
-    target.totp_secret, target.totp_last_step = totp.new_secret(), None
+    secret = totp.new_secret()
+    target.totp_secret, target.totp_last_step = _seal_totp(settings, target, secret), None
     audit.write(db, "server-cli", "cli", "mfa_enable", target.username, "ok", "")
     db.commit()
-    return target.totp_secret, totp.provisioning_uri(target.totp_secret, target.username)
+    return secret, totp.provisioning_uri(secret, target.username)
+
+
+def mfa_seal_all(db: Session, settings: Settings) -> int:
+    """Seals authenticator secrets written before sealing existed. Returns how many were converted."""
+    if not settings.secret_key:
+        raise Refused("TORMAIL_SECRET_KEY is not set, so nothing can be sealed.")
+    n = 0
+    for u in db.scalars(select(User).where(User.totp_secret.is_not(None))):
+        if not secretbox.is_sealed(u.totp_secret):
+            u.totp_secret = _seal_totp(settings, u, u.totp_secret)
+            n += 1
+    if n:
+        audit.write(db, "server-cli", "cli", "mfa_seal", "-", "ok", f"{n} sealed")
+    db.commit()
+    return n
 
 
 def mfa_remove(db: Session, username: str) -> None:

@@ -75,11 +75,23 @@
   <form data-role="searchform" role="search">
     <label for="search">Search</label>
     <input id="search" type="search" autocomplete="off" aria-describedby="search-hint">
+    <p class="labelfilter" data-role="labelfilterwrap" hidden>
+      <label for="labelfilter">Label</label>
+      <select id="labelfilter" data-role="labelfilter"><option value="">All messages</option></select>
+      <button type="button" class="secondary small" data-role="dellabel" hidden>Delete this label</button>
+    </p>
     <p id="search-hint" class="hint">Searches sender, subject and text of the messages loaded below, in your browser. The server cannot search encrypted mail, so older messages are found only after you load them.</p>
   </form>
   <div class="bulkbar" role="toolbar" aria-label="Actions for selected messages" data-role="bulkbar" hidden>
     <label class="check selall"><input type="checkbox" data-role="selall"><span>Select all</span></label>
     <span class="selcount" data-role="selcount" aria-live="polite"></span>
+    <span class="labelbox" data-role="labelbox" hidden>
+      <label for="labelname" class="sr-only">Label name</label>
+      <input id="labelname" data-role="labelname" maxlength="30" list="labellist" autocomplete="off" placeholder="Label name">
+      <datalist id="labellist" data-role="labellist"></datalist>
+      <button type="button" class="secondary small" data-bulk="label">Add label</button>
+      <button type="button" class="secondary small" data-bulk="unlabel">Remove label</button>
+    </span>
     <button type="button" class="secondary small" data-bulk="read">Mark read</button>
     <button type="button" class="secondary small" data-bulk="unread">Mark unread</button>
     <button type="button" class="secondary small" data-bulk="star">Star</button>
@@ -109,6 +121,7 @@
       <span class="badge" data-role="unread" hidden>Unread</span>
     </div>
     <p class="msg-meta" data-role="meta"></p>
+    <p class="msg-labels" data-role="labels" hidden></p>
     <p class="msg-actions">
       <button type="button" class="secondary small" data-act="readtoggle" hidden>Mark unread</button>
       <button type="button" class="secondary small" data-act="archive" hidden>Archive</button>

@@ -21,7 +21,7 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=text("false"))
     admin_role: Mapped[str | None] = mapped_column(String(16), nullable=True)      # owner | security | support | operator; set only from the server command line
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    totp_secret: Mapped[str | None] = mapped_column(String(32), nullable=True)      # administrator sign-in code secret; set only from the server command line
+    totp_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)     # administrator sign-in code secret, sealed with the server key (see security/secretbox.py); set only from the server command line
     totp_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)      # newest accepted time step (a code works once)
 
 

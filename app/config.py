@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     chat_new_per_hour: int = Field(default=30, ge=1)
     chat_user_blob_quota_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)   # stored attachments per account
     max_drafts_per_user: int = Field(default=50, ge=1, le=500)
+    max_labels_bytes: int = Field(default=400_000, ge=1_000, le=5_000_000)
     mail_user_sent_quota_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)  # stored sent mail per account
 
     # Lets users store a passphrase-encrypted copy of their private key on the server. Off by default: anyone with the

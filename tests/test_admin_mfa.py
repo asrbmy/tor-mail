@@ -2,6 +2,8 @@
 import base64
 import time
 
+import pytest
+
 from app.security import totp
 from app.services import admin as admin_svc
 from tests.conftest import PW, new_client
@@ -32,7 +34,7 @@ def test_verify_window_format_and_single_use():
 def enrol(app, name):
     with app.state.session_factory() as db:
         make_admin(app, name, "owner")
-        return admin_svc.mfa_enroll(db, name)[0]
+        return admin_svc.mfa_enroll(db, app.state.settings, name)[0]
 
 
 def login(app, name, **extra):
@@ -82,7 +84,7 @@ def test_require_admin_mfa_blocks_unenrolled_administrators(app, trio):
     assert r.status_code == 403 and "authenticator" in r.json()["detail"]
     assert b.c.get("/api/admin/overview").status_code == 404                 # ordinary accounts still see nothing
     with app.state.session_factory() as db:
-        admin_svc.mfa_enroll(db, "alice")
+        admin_svc.mfa_enroll(db, app.state.settings, "alice")
     assert a.c.get("/api/admin/overview").status_code == 200
 
 
@@ -90,8 +92,72 @@ def test_only_administrators_can_enrol_and_removal_clears_it(app, trio):
     import pytest
     with app.state.session_factory() as db:
         with pytest.raises(admin_svc.Refused):
-            admin_svc.mfa_enroll(db, "bobby")
+            admin_svc.mfa_enroll(db, app.state.settings, "bobby")
     enrol(app, "alice")
     with app.state.session_factory() as db:
         admin_svc.mfa_remove(db, "alice")
     assert login(app, "alice").status_code == 200
+
+
+# ---- authenticator secrets are sealed in the database ----------------------------------------------------
+
+
+def _stored(app, name):
+    from sqlalchemy import select
+    from app.models import User
+    with app.state.session_factory() as db:
+        u = db.scalar(select(User).where(User.username == name))
+        return u.id, u.totp_secret
+
+
+def _code(secret):
+    return totp._code(secret, int(time.time() // 30))
+
+
+def test_the_database_never_holds_the_plain_authenticator_secret(app, trio):
+    secret = enrol(app, "alice")
+    _, stored = _stored(app, "alice")
+    assert stored.startswith("v1:") and secret not in stored and len(stored) <= 255
+    ok = login(app, "alice", totp=_code(secret))                       # and it still works for sign-in
+    assert ok.status_code == 200
+
+
+def test_old_plain_secrets_keep_working_and_are_sealed_on_next_login_or_by_the_command(app, trio):
+    from sqlalchemy import update
+    from app.models import User
+    secret = enrol(app, "alice")
+    with app.state.session_factory() as db:                            # simulate a value written before sealing existed
+        db.execute(update(User).where(User.username == "alice").values(totp_secret=secret))
+        db.commit()
+    assert login(app, "alice", totp=_code(secret)).status_code == 200
+    assert _stored(app, "alice")[1].startswith("v1:")                  # sealed by the successful login
+    with app.state.session_factory() as db:
+        db.execute(update(User).where(User.username == "alice").values(totp_secret=secret))
+        db.commit()
+    with app.state.session_factory() as db:
+        assert admin_svc.mfa_seal_all(db, app.state.settings) == 1
+        assert admin_svc.mfa_seal_all(db, app.state.settings) == 0     # nothing left to do
+    assert _stored(app, "alice")[1].startswith("v1:")
+
+
+def test_a_sealed_secret_does_not_open_with_another_key_or_on_another_account(app, trio):
+    from sqlalchemy import update
+    from app.models import User
+    from app.security import secretbox
+    secret = enrol(app, "alice")
+    uid, stored = _stored(app, "alice")
+    with pytest.raises(secretbox.CannotOpen):
+        secretbox.open_sealed("a different server key, 40 characters long", "totp", str(uid), stored)
+    with pytest.raises(secretbox.CannotOpen):
+        secretbox.open_sealed(app.state.settings.secret_key, "totp", "someone-else", stored)
+    with pytest.raises(secretbox.CannotOpen):
+        secretbox.open_sealed(app.state.settings.secret_key, "totp", str(uid), stored[:-4] + "AAAA")
+    # copied onto another administrator's row it must not let that account in with Alice's codes
+    make_admin(app, "bobby", "owner")
+    with app.state.session_factory() as db:
+        db.execute(update(User).where(User.username == "bobby").values(totp_secret=stored))
+        db.commit()
+    assert login(app, "bobby", totp=_code(secret)).status_code == 401
+    # changing the server key locks the factor rather than skipping it
+    app.state.settings.secret_key = "z" * 40
+    assert login(app, "alice", totp=_code(secret)).status_code == 401

@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.security import secretbox
 from app.models import Draft, Folder, Message, MessageRecipient, User, UserSession, utcnow
 from app.models.mail import FOLDER_KINDS
 from app.services import admin as admin_svc
@@ -142,6 +143,14 @@ def verify_user_password(
     return user
 
 
+def _totp_plain(settings: Settings, user: User) -> str:
+    if secretbox.is_sealed(user.totp_secret):
+        if not settings.secret_key:
+            raise secretbox.CannotOpen
+        return secretbox.open_sealed(settings.secret_key, "totp", str(user.id), user.totp_secret)
+    return user.totp_secret
+
+
 def _check_totp(db: Session, settings: Settings, secret: bytes, user: User, code: str | None, now: datetime) -> None:
     """Second factor, asked only after the password was right. Wrong codes are throttled on their own counter: the password check
     above clears the password counter on success, which would otherwise let someone with the password guess codes without limit."""
@@ -152,7 +161,14 @@ def _check_totp(db: Session, settings: Settings, secret: bytes, user: User, code
         raise RateLimited(wait)
     if not code:
         raise MfaRequired
-    step = totp_mod.verify(user.totp_secret, code, now.replace(tzinfo=timezone.utc).timestamp(), user.totp_last_step)
+    try:
+        plain = _totp_plain(settings, user)
+    except secretbox.CannotOpen:                    # wrong server key or a value moved between accounts: never lets anyone in
+        log.error("authenticator secret for an account cannot be opened; was TORMAIL_SECRET_KEY changed? Re-enrol with scripts/admin.py mfa-enroll")
+        admin_svc.record(db, "login_failed", "", now)
+        db.commit()
+        raise InvalidCredentials from None
+    step = totp_mod.verify(plain, code, now.replace(tzinfo=timezone.utc).timestamp(), user.totp_last_step)
     if step is None:
         ratelimit.record_failure(db, key, now)
         admin_svc.record(db, "login_failed", "", now)
@@ -162,6 +178,8 @@ def _check_totp(db: Session, settings: Settings, secret: bytes, user: User, code
         raise InvalidCredentials
     ratelimit.reset(db, key)
     user.totp_last_step = step
+    if settings.secret_key and not secretbox.is_sealed(user.totp_secret):      # written before sealing existed: seal it now
+        user.totp_secret = secretbox.seal(settings.secret_key, "totp", str(user.id), plain)
 
 
 def login(

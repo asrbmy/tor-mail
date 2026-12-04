@@ -353,11 +353,11 @@
     var folder = args[0], node = clone('v-mailbox');
     role(node, 'title').textContent = FOLDER_TITLE[folder];
     var listEl = role(node, 'list'), countEl = role(node, 'count'), emptyEl = role(node, 'empty'), moreBtn = role(node, 'more');
-    var items = [], nodes = {}, cursor = null, loaded = false, query = '', unread = null, dead = false, decrypting = false;
+    var items = [], nodes = {}, cursor = null, loaded = false, query = '', unread = null, dead = false, decrypting = false, lab = { labels: [], assign: {} }, labelPick = '', labelsTried = false;
 
     function matches(it, q) {
       var v = it.view, raw = it.raw;
-      var hay = [raw.sender || '', (raw.recipients || []).join(' '), v ? v.subject + ' ' + v.body + ' ' + v.to.join(' ') : ''].join('\n').toLowerCase();
+      var hay = [(lab.assign[raw.id] || []).join(' '), raw.sender || '', (raw.recipients || []).join(' '), v ? v.subject + ' ' + v.body + ' ' + v.to.join(' ') : ''].join('\n').toLowerCase();
       return hay.indexOf(q) !== -1;
     }
 
@@ -380,6 +380,12 @@
       var rt = li.querySelector('[data-act=readtoggle]'); rt.hidden = !mailFolder; rt.textContent = raw.is_read ? 'Mark unread' : 'Mark read';
       var ar = li.querySelector('[data-act=archive]'); ar.hidden = !mailFolder || folder === 'spam'; ar.textContent = raw.archived ? 'Move to inbox' : 'Archive';
       var im = li.querySelector('[data-act=important]'); im.hidden = !mailFolder || folder === 'spam'; im.textContent = raw.important ? 'Not important' : 'Mark important';
+      var chips = role(li, 'labels'), mine = isMail(folder) ? (lab.assign[raw.id] || []) : [];
+      chips.hidden = !mine.length;
+      if (chips.getAttribute('data-sig') !== mine.join('\u0001')) {
+        chips.setAttribute('data-sig', mine.join('\u0001')); chips.textContent = '';
+        mine.forEach(function (l) { var b = document.createElement('span'); b.className = 'badge'; b.textContent = l; chips.appendChild(b); });
+      }
       var sp = li.querySelector('[data-act=spam]'); sp.hidden = !mailFolder; sp.textContent = raw.spam ? 'Not spam' : 'Mark as spam';
     }
 
@@ -389,14 +395,14 @@
         var li = nodes[it.raw.id];
         if (!li) { return; }
         fill(li, it);
-        var ok = (!q || matches(it, q)) && !(onlyUnread && it.raw.is_read);
+        var ok = (!q || matches(it, q)) && !(onlyUnread && it.raw.is_read) && (!labelPick || (lab.assign[it.raw.id] || []).indexOf(labelPick) !== -1);
         li.hidden = !ok;
         if (ok) { shown++; }
       });
       var extra = unread !== null ? ' (' + unread + ' unread)' : '';
       countEl.textContent = loaded ? (q ? shown + ' of ' + items.length + ' loaded messages match' : items.length + ' message' + (items.length === 1 ? '' : 's') + ' loaded' + extra) : 'Loading...';
       moreBtn.hidden = !cursor;
-      emptyEl.textContent = !loaded ? '' : (q || onlyUnread) && items.length ? 'No messages match.' : EMPTY[folder];
+      emptyEl.textContent = !loaded ? '' : (q || onlyUnread || labelPick) && items.length ? 'No messages match.' : EMPTY[folder];
       emptyEl.hidden = !(loaded && (items.length === 0 || shown === 0));
       if (typeof syncBulk === 'function') { syncBulk(); }
     }
@@ -478,6 +484,7 @@
       b.addEventListener('click', guard(async function () {
         var targets = selectedItems(), kind = b.getAttribute('data-bulk');
         if (!targets.length) { return; }
+        if (kind === 'label' || kind === 'unlabel') { await applyLabel(kind, targets); return; }
         if (kind === 'delete' && !MAIL && !window.confirm('Delete ' + targets.length + ' message' + (targets.length === 1 ? '' : 's') + ' permanently? This cannot be undone.')) { return; }
         await apply(kind, targets);
       }));
@@ -485,10 +492,38 @@
     role(node, 'unreadwrap').hidden = !MAIL;
     role(node, 'unreadonly').addEventListener('change', function (ev) { onlyUnread = ev.target.checked; refresh(); });
 
+    var labelWrap = role(node, 'labelfilterwrap'), labelSel = role(node, 'labelfilter'), labelBox = role(node, 'labelbox'), labelName = role(node, 'labelname'), labelList = role(node, 'labellist'), delLabel = role(node, 'dellabel');
+    function syncLabelUi() {
+      if (!MAIL) { return; }
+      labelWrap.hidden = !lab.labels.length; labelBox.hidden = folder === 'sent' || folder === 'trash';
+      if (labelPick && lab.labels.indexOf(labelPick) === -1) { labelPick = ''; }
+      labelSel.textContent = '';
+      [''].concat(lab.labels).forEach(function (l) { var o = document.createElement('option'); o.value = l; o.textContent = l || 'All messages'; labelSel.appendChild(o); });
+      labelSel.value = labelPick; delLabel.hidden = !labelPick;
+      labelList.textContent = '';
+      lab.labels.forEach(function (l) { var o = document.createElement('option'); o.value = l; labelList.appendChild(o); });
+    }
+    async function loadLabelDoc() {
+      if (!MAIL) { return; }
+      try { var d = await M.loadLabels(); lab = { labels: d.labels, assign: d.assign }; } catch (e) { /* keep the empty view; labels need the unlocked key */ }
+      syncLabelUi(); refresh();
+    }
+    labelSel.addEventListener('change', function () { labelPick = labelSel.value; delLabel.hidden = !labelPick; refresh(); });
+    delLabel.addEventListener('click', guard(async function () {
+      if (!labelPick || !window.confirm('Delete the label "' + labelPick + '"? Messages stay where they are.')) { return; }
+      var d = await M.deleteLabel(labelPick); lab = { labels: d.labels, assign: d.assign }; labelPick = ''; syncLabelUi(); refresh();
+    }));
+    async function applyLabel(kind, targets) {
+      var d = await M.setLabel(targets.map(function (t) { return t.raw.id; }), labelName.value, kind === 'label');
+      lab = { labels: d.labels, assign: d.assign }; syncLabelUi(); refresh();
+      if (kind === 'label') { labelName.value = ''; }
+    }
+
     async function decryptPending() {
       if (decrypting || !M.state.unlocked.length) { return; }
       decrypting = true;
       try {
+        if (MAIL && !labelsTried) { labelsTried = true; await loadLabelDoc(); }
         for (var i = 0; i < items.length && !dead; i++) {
           var it = items[i];
           if (it.view || it.error) { continue; }

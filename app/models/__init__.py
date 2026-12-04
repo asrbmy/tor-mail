@@ -2,11 +2,11 @@ from app.models.admin import AppSetting, AuditHead, AuditLog, SecurityEvent
 from app.models.base import Base, utcnow
 from app.models.chat import Chat, ChatBlob, ChatMember, ChatMessage, ChatRemote
 from app.models.federation import FederationBlobIn, FederationJob, FederationNonce, FederationReceipt, RemoteServer
-from app.models.mail import Draft, Folder, Message, MessageRecipient
+from app.models.mail import Draft, Folder, MailLabels, Message, MessageRecipient
 from app.models.ratelimit import RateLimit
 from app.models.user import User, UserKey, UserSession
 
 __all__ = [
     "Base", "utcnow", "AppSetting", "AuditHead", "AuditLog", "SecurityEvent", "User", "UserKey", "UserSession",
-    "Chat", "ChatBlob", "ChatMember", "ChatMessage", "ChatRemote", "Draft", "FederationBlobIn", "FederationJob", "FederationNonce", "FederationReceipt", "RemoteServer", "Folder", "Message", "MessageRecipient", "RateLimit",
+    "Chat", "ChatBlob", "ChatMember", "ChatMessage", "ChatRemote", "Draft", "MailLabels", "FederationBlobIn", "FederationJob", "FederationNonce", "FederationReceipt", "RemoteServer", "Folder", "Message", "MessageRecipient", "RateLimit",
 ]

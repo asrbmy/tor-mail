@@ -67,7 +67,7 @@ def test_write_read_and_reply_across_servers(two):
     end = time.time() + 60
     while "delivered to their server" not in alice.page.inner_text("[data-role=trust]") and time.time() < end:
         alice.page.reload(); alice.page.wait_for_timeout(2000)               # the state updates when the other server confirms
-    assert "delivered to their server (this does not mean it was read)" in alice.page.inner_text("[data-role=trust]")
+    wait(alice.page, "document.querySelector('[data-role=trust]').textContent.includes('delivered to their server (this does not mean it was read)')", timeout=60000)
 
     wait_message(bobby, "across the onion")
     bobby.page.click(".msg-link")
