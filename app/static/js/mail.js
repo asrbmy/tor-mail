@@ -201,6 +201,28 @@
     };
   }
 
+  // ---- conversations --------------------------------------------------------------------------------------
+  // Everything is decrypted here: the server cannot tell which messages belong together. We read the newest messages of Inbox and Sent
+  // (up to CONVO_SCAN each), decrypt them, and keep those carrying the same signed conversation id.
+  var CONVO_SCAN = 50;
+  async function conversation(thread, exceptFolder, exceptId) {
+    if (!C.isThreadId(thread)) { return { items: [], scanned: 0 }; }
+    var out = [], scanned = 0;
+    for (var f of ['inbox', 'sent']) {
+      var page = await list(f, null, CONVO_SCAN);
+      for (var it of page.items) {
+        scanned++;
+        if (it.id === exceptId && f === exceptFolder) { continue; }
+        try {
+          var v = await open(it, f);
+          if (v.thread === thread) { out.push({ folder: f, id: it.id, from: v.from, to: v.to, body: v.body, signature: v.signature, when: Date.parse(it.delivered_at || it.created_at) || 0 }); }
+        } catch (e) { /* not readable with the keys in this browser: skip it */ }
+      }
+    }
+    out.sort(function (a, b) { return a.when - b.when; });      // server time, not the sender's clock
+    return { items: out, scanned: scanned, limit: CONVO_SCAN };
+  }
+
   // ---- drafts ---------------------------------------------------------------------------------------------
   // A draft is encrypted and signed in this browser to your own key only. The server stores it as an opaque blob and cannot see recipients or text.
   async function saveDraft(id, fields) {
@@ -323,6 +345,7 @@
     onChange: function (f) { listeners.push(f); return function () { listeners = listeners.filter(function (x) { return x !== f; }); }; },
     getMyKey: getMyKey, putMyKey: putMyKey, deleteServerBackup: deleteServerBackup, fetchServerBackup: fetchServerBackup,
     fetchVerifiedKey: fetchVerifiedKey, contacts: contacts, markVerified: markVerified,
+    conversation: conversation,
     saveDraft: saveDraft, openDraft: openDraft,
     loadLabels: loadLabels, setLabel: setLabel, deleteLabel: deleteLabel, cleanLabel: cleanLabel,
     listDrafts: function () { return request('GET', '/api/drafts'); }, getDraft: function (id) { return request('GET', '/api/drafts/' + id); },

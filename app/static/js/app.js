@@ -658,7 +658,7 @@
   // ---- read a message ----------------------------------------------------------------------------------------------------
   function viewMessage(args) {
     var folder = args[0], id = args[1], node = clone('v-message');
-    var trust = role(node, 'trust'), raw = null;
+    var trust = role(node, 'trust'), raw = null, gone = false, pollTimer = null;
 
     function line(kind, strong, text) {
       var li = el('li', kind); li.appendChild(el('strong', '', strong)); li.appendChild(document.createTextNode(text)); trust.appendChild(li);
@@ -709,6 +709,44 @@
       }
     }
 
+    function setupConversation(v) {
+      var box = role(node, 'convo'), btn = role(node, 'loadconvo'), listEl = role(node, 'convolist');
+      box.hidden = !v.thread; clear(listEl); btn.hidden = false;
+      if (!v.thread) { return; }
+      btn.onclick = guard(async function () {
+        btn.disabled = true; say('Reading your recent messages...');
+        try {
+          var r = await M.conversation(v.thread, folder, id);
+          clear(listEl);
+          r.items.forEach(function (m) {
+            var li = el('li', 'convoitem'), a = el('a', '', (m.folder === 'sent' ? 'You' : m.from) + ' · ' + fmt(m.when));
+            a.href = '/message/' + m.folder + '/' + m.id; a.setAttribute('data-link', '');
+            li.appendChild(a);
+            if (m.signature !== 'valid') { li.appendChild(el('span', 'badge', m.signature === 'invalid' ? ' signature invalid' : ' not verified')); }
+            li.appendChild(el('p', 'snippet', m.body.length > 200 ? m.body.slice(0, 200) + '...' : m.body));
+            listEl.appendChild(li);
+          });
+          say(r.items.length ? r.items.length + ' other message(s) in this conversation.' : 'No other messages with this conversation id among your newest ' + r.limit + ' in Inbox and Sent.');
+        } finally { btn.disabled = false; }
+      });
+    }
+
+    // While a sent message still has recipients on other servers that have not confirmed, re-check every 8 s so the line updates by itself.
+    function watchDelivery(v) {
+      clearTimeout(pollTimer);
+      var pending = folder === 'sent' && (v.remote || []).some(function (r) { return r.state === 'queued' || r.state === 'retrying'; });
+      if (!pending || gone) { return; }
+      pollTimer = setTimeout(async function () {
+        if (gone) { return; }
+        try {
+          raw = await M.request('GET', '/api/mailbox/' + folder + '/' + id);
+          var nv = await M.open(raw, folder);
+          if (gone) { return; }
+          renderOpened(nv); watchDelivery(nv);
+        } catch (e) { watchDelivery(v); }          // a failed check just tries again later
+      }, 8000);
+    }
+
     async function decryptAndShow() {
       var v;
       try { v = await M.open(raw, folder); } catch (e) {
@@ -716,7 +754,8 @@
         say('This message cannot be decrypted with the keys in this browser. It may have been encrypted to an older key: import that key\'s backup on the Keys page.', true);
         return;
       }
-      renderOpened(v);
+      renderOpened(v); setupConversation(v);
+      watchDelivery(v);
       if ((isMail(folder)) && !raw.is_read) { raw.is_read = true; M.setRead(id, true).then(updateChrome, function () { /* non-fatal */ }); }
     }
 
@@ -743,7 +782,7 @@
     restore.addEventListener('click', guard(async function () {
       await M.request('POST', '/api/mailbox/trash/' + id + '/restore'); flash('Restored to your inbox.'); await navigate('/inbox');
     }));
-    return init().then(function () { return { node: node, title: 'Message' }; });
+    return init().then(function () { return { node: node, title: 'Message', cleanup: function () { gone = true; clearTimeout(pollTimer); } }; });
   }
 
   // ---- settings --------------------------------------------------------------------------------------------------------------

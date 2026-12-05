@@ -64,9 +64,7 @@ def test_write_read_and_reply_across_servers(two):
     wait(alice.page, "document.querySelector('.msg-link')", timeout=30000)
     alice.page.click(".msg-link")
     wait(alice.page, "document.querySelector('[data-role=trust]') && document.querySelector('[data-role=trust]').textContent.includes('bobby@')", timeout=60000)
-    end = time.time() + 60
-    while "delivered to their server" not in alice.page.inner_text("[data-role=trust]") and time.time() < end:
-        alice.page.reload(); alice.page.wait_for_timeout(2000)               # the state updates when the other server confirms
+    # no reload: the open message re-checks by itself while delivery is pending (reloading would lock the key)
     wait(alice.page, "document.querySelector('[data-role=trust]').textContent.includes('delivered to their server (this does not mean it was read)')", timeout=60000)
 
     wait_message(bobby, "across the onion")

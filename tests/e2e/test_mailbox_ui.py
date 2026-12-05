@@ -267,3 +267,31 @@ def test_replies_share_a_signed_thread_and_the_list_can_group_them(make, tmp_pat
     blobs = [r[0] for r in con.execute("select ciphertext from messages")]
     con.close()
     assert blobs and not any(thread.encode() in x for x in blobs)
+
+
+def test_conversation_view_merges_inbox_and_sent_by_signed_thread_only(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    send_mail(a, "bobby", "plan")
+    b.page.evaluate("window.TorMail.session()")
+    open_box(b, "/inbox")
+    b.page.click("[data-role=subject]:text-is('plan')")
+    wait(b.page, "document.querySelector('[data-role=reply]') && document.querySelector('[data-role=reply]').href.includes('thread=')", timeout=30000)
+    b.page.click("[data-role=reply]")
+    wait(b.page, "document.querySelector('#compose-body')")
+    b.page.fill("#compose-body", "my first reply")
+    b.page.click("[data-role=send]")
+    wait(b.page, "document.body.textContent.includes('Delivered to alice')", timeout=60000)
+    b.page.evaluate("async () => { await window.TorMail.send(['alice'], 'plan', 'same subject, unrelated', {}); }")   # decoy
+    goto_link(b, "/inbox")
+    b.page.click("[data-role=subject]:text-is('plan')")
+    wait(b.page, "document.querySelector('[data-role=convo]') && !document.querySelector('[data-role=convo]').hidden", timeout=30000)
+    b.page.click("[data-role=loadconvo]")
+    wait(b.page, "document.querySelectorAll('[data-role=convolist] li').length === 1", timeout=60000)
+    text = b.page.inner_text("[data-role=convolist]")
+    assert text.startswith("You") and "my first reply" in text and "unrelated" not in text
+    b.page.click("[data-role=convolist] a")                      # jump to the sent reply, which sees the original too
+    wait(b.page, "document.querySelector('[data-role=subject]') && document.querySelector('[data-role=subject]').textContent.startsWith('Re:')", timeout=30000)
+    wait(b.page, "document.querySelector('[data-role=convo]') && !document.querySelector('[data-role=convo]').hidden", timeout=30000)
+    b.page.click("[data-role=loadconvo]")
+    wait(b.page, "document.querySelectorAll('[data-role=convolist] li').length === 1", timeout=60000)
+    assert "alice" in b.page.inner_text("[data-role=convolist]")

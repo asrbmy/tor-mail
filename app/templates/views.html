@@ -187,6 +187,12 @@
   </div>
   <h2 class="visually-hidden">Message</h2>
   <pre class="body" data-role="body"></pre>
+  <section class="convo" data-role="convo" hidden>
+    <h2>Conversation</h2>
+    <p class="hint" data-role="convohint">Other messages with the same signed conversation id, from your Inbox and Sent (newest 50 of each). They are decrypted here in your browser.</p>
+    <button type="button" class="secondary" data-role="loadconvo">Show the rest of this conversation</button>
+    <ol class="convolist" data-role="convolist"></ol>
+  </section>
   <p class="actions">
     <a class="button" data-role="reply" data-link href="/compose">Reply</a>
     <button type="button" class="secondary" data-role="restore" hidden>Restore</button>
