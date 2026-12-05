@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -98,3 +99,33 @@ class MailLabels(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class UserDoc(Base):
+    """Opaque encrypted per-user documents (contacts, folders, ...). Like MailLabels: the browser encrypts to the owner's own key; the
+    server sees only owner, kind, size, version and time."""
+    __tablename__ = "user_docs"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class ScheduledMail(Base):
+    """A message the browser already encrypted and signed, held until `deliver_at`. The server sees recipients and the time (as it does for
+    any send), never the contents. After delivery the ciphertext is dropped from this table (the normal Sent copy remains)."""
+    __tablename__ = "scheduled_mail"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    sender_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    recipients: Mapped[str] = mapped_column(Text, nullable=False)                       # JSON list of addresses
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    deliver_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default="pending")   # pending | sending | sent | failed | cancelled
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

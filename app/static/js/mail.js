@@ -173,6 +173,9 @@
     var from = own && names.some(isRemote) ? state.username + '@' + own : state.username;   // recipients on other servers need the full address
     var armored = await C.encryptMessage({ signingKey: signer, senderPublic: mine.public_key, recipientPublics: recips,
       from: from, to: names, subject: subject, body: body, thread: opts.thread });
+    if (opts.scheduleAt) {         // encrypted and signed now; the server holds the finished ciphertext until the chosen time
+      return request('POST', '/api/scheduled', { recipients: names, ciphertext: armored, deliver_at: opts.scheduleAt.toISOString() });
+    }
     return request('POST', '/api/messages', { recipients: names, ciphertext: armored });
   }
 
@@ -298,6 +301,30 @@
     });
   }
 
+  // ---- generic encrypted documents (contacts, chat folders) ---------------------------------------------------
+  // Same scheme as labels: one document per kind, encrypted and signed in this browser to your own key; the server keeps an opaque blob.
+  async function loadDoc(kind) {
+    var r = await request('GET', '/api/docs/' + kind);
+    if (!r.ciphertext) { return { version: 0, data: null }; }
+    var me = await identity();
+    var out = await C.decryptObject({ armored: r.ciphertext, keys: state.unlocked, senderPublics: [me.publicKey] });
+    if (out.signature !== 'valid' || out.object.kind !== kind) { throw new Error('This document was not written by your key.'); }
+    return { version: r.version, data: out.object.data };
+  }
+  // mutate(data) receives the current data (or null) and returns the new data; a stale save is reloaded and re-applied.
+  async function changeDoc(kind, mutate) {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      var cur = await loadDoc(kind), data = mutate(cur.data);
+      var me = await identity();
+      var armored = await C.encryptObject({ signingKey: me.signer, publics: [me.publicKey], object: { v: 1, kind: kind, data: data, saved: Date.now() } });
+      try {
+        var r = await request('PUT', '/api/docs/' + kind, { ciphertext: armored, base_version: cur.version });
+        return { version: r.version, data: data };
+      } catch (e) { if (!(e && e.status === 409)) { throw e; } }
+    }
+    throw new Error('This keeps changing in another tab. Try again.');
+  }
+
   // ---- helpers for chat -------------------------------------------------------------------------------------
   // Your signing key and public key, checked against the fingerprint the server holds.
   async function identity() {
@@ -345,7 +372,9 @@
     onChange: function (f) { listeners.push(f); return function () { listeners = listeners.filter(function (x) { return x !== f; }); }; },
     getMyKey: getMyKey, putMyKey: putMyKey, deleteServerBackup: deleteServerBackup, fetchServerBackup: fetchServerBackup,
     fetchVerifiedKey: fetchVerifiedKey, contacts: contacts, markVerified: markVerified,
-    conversation: conversation,
+    conversation: conversation, loadDoc: loadDoc, changeDoc: changeDoc,
+    listScheduled: function () { return request('GET', '/api/scheduled'); },
+    cancelScheduled: function (id) { return request('DELETE', '/api/scheduled/' + id); },
     saveDraft: saveDraft, openDraft: openDraft,
     loadLabels: loadLabels, setLabel: setLabel, deleteLabel: deleteLabel, cleanLabel: cleanLabel,
     listDrafts: function () { return request('GET', '/api/drafts'); }, getDraft: function (id) { return request('GET', '/api/drafts/' + id); },

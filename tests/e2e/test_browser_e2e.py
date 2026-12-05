@@ -29,6 +29,7 @@ class Session:
     def __init__(self, browser, base, name, audit):
         self.base, self.name = base, name
         self.ctx = browser.new_context(accept_downloads=True)
+        self.ctx.add_init_script("try { if (localStorage.getItem('tm_undo_seconds') === null) { localStorage.setItem('tm_undo_seconds', '0'); } } catch (e) {}")   # tests send at once; the undo window has its own test
         self.page = self.ctx.new_page()
         self.audit = audit
         self.page.on("request", lambda r: audit["requests"].append((r.method, r.url, (r.post_data_buffer or b"").decode("latin1"))))

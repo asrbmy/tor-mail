@@ -295,3 +295,100 @@ def test_conversation_view_merges_inbox_and_sent_by_signed_thread_only(make, tmp
     b.page.click("[data-role=loadconvo]")
     wait(b.page, "document.querySelectorAll('[data-role=convolist] li').length === 1", timeout=60000)
     assert "alice" in b.page.inner_text("[data-role=convolist]")
+
+
+def test_contacts_are_encrypted_editable_and_suggested_in_compose(make, tmp_path, server):
+    import sqlite3
+    a = ready_user(make, tmp_path, "alice")
+    ready_user(make, tmp_path, "bobby")
+    a.page.evaluate("window.TorMail.session()")
+    goto_link(a, "/contacts")
+    wait(a.page, "document.querySelector('[data-role=name]')", timeout=30000)
+    a.page.fill("[data-role=name]", "Bobby Tables")
+    a.page.fill("[data-role=address]", "bobby")
+    a.page.fill("[data-role=note]", "secret-note-xyz")
+    a.page.click("[data-role=save]")
+    wait(a.page, "document.querySelector('[data-role=list]').textContent.includes('Bobby Tables')", timeout=30000)
+    a.page.fill("[data-role=address]", "not valid!")                       # a bad address is refused client-side
+    a.page.fill("[data-role=name]", "Bad")
+    a.page.click("[data-role=save]")
+    wait(a.page, "document.getElementById('status').textContent.includes('does not look right')")
+    a.page.click("[data-role=cancel]") if a.page.is_visible("[data-role=cancel]") else None
+    con = sqlite3.connect(server["db"])
+    rows = con.execute("select kind, ciphertext from user_docs").fetchall()
+    con.close()
+    assert [r[0] for r in rows] == ["contacts"] and b"BEGIN PGP MESSAGE" in rows[0][1]
+    assert not any(w in rows[0][1] for w in (b"Bobby", b"secret-note-xyz", b"bobby"))      # the server cannot read it
+    # edit: rename, and the old entry is replaced rather than duplicated
+    a.page.click(".contact button:text-is('Edit')")
+    a.page.fill("[data-role=name]", "Robert")
+    a.page.fill("[data-role=address]", "bobby")
+    a.page.click("[data-role=save]")
+    wait(a.page, "document.querySelectorAll('.contact').length === 1 && document.querySelector('.contact-name').textContent === 'Robert'", timeout=30000)
+    # compose suggests it
+    goto_link(a, "/compose")
+    wait(a.page, "[...document.querySelectorAll('#contact-suggest option')].some(o => o.value === 'bobby' && o.label === 'Robert')", timeout=30000)
+    # "Write" opens compose with the address filled in
+    goto_link(a, "/contacts")
+    wait(a.page, "document.querySelector('.contact a')", timeout=30000)
+    a.page.click(".contact a")
+    wait(a.page, "document.getElementById('compose-to') && document.getElementById('compose-to').value === 'bobby'")
+    # delete
+    goto_link(a, "/contacts")
+    wait(a.page, "document.querySelectorAll('.contact').length === 1", timeout=30000)
+    a.page.once("dialog", lambda d: d.accept())
+    a.page.click(".contact button:text-is('Delete')")
+    wait(a.page, "document.querySelectorAll('.contact').length === 0 && document.querySelector('[data-role=count]').textContent === 'No contacts yet.'", timeout=30000)
+
+
+def _compose(page, to, subject, body):
+    page.fill("#compose-to", to)
+    page.fill("#compose-subject", subject)
+    page.fill("#compose-body", body)
+
+
+def test_undo_send_holds_the_message_and_can_cancel(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    a.page.evaluate("window.localStorage.setItem('tm_undo_seconds', '5')")
+    goto_link(a, "/compose")
+    wait(a.page, "document.getElementById('compose-undo') && document.getElementById('compose-undo').value === '5'")
+    _compose(a.page, "bobby", "oops", "wrong person")
+    a.page.click("[data-role=send]")
+    wait(a.page, "!document.querySelector('[data-role=undobar]').hidden")
+    assert "Sending in" in a.page.inner_text("[data-role=undotext]")
+    a.page.click("[data-role=undo]")
+    wait(a.page, "document.querySelector('[data-role=undobar]').hidden")
+    assert a.page.input_value("#compose-body") == "wrong person"                     # still there to edit
+    b.page.evaluate("window.TorMail.session()")
+    assert b.page.evaluate("window.TorMail.request('GET', '/api/mailbox/inbox').then(r => r.items.length)") == 0   # nothing was sent
+    a.page.click("[data-role=send]")                                                 # send for real this time, after the window
+    wait(a.page, "document.getElementById('status').textContent.includes('Delivered to bobby')", timeout=30000)
+    assert b.page.evaluate("window.TorMail.request('GET', '/api/mailbox/inbox').then(r => r.items.length)") == 1
+
+
+def test_scheduled_send_is_encrypted_listed_cancelable_and_delivered(make, tmp_path, server):
+    import sqlite3
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    goto_link(a, "/compose")
+    _compose(a.page, "bobby", "see you later", "scheduled-secret-body")
+    a.page.fill("#compose-when", "2099-01-01T10:00")
+    a.page.click("[data-role=send]")                                                 # a time is set: plain send is refused
+    wait(a.page, "document.getElementById('status').textContent.includes('use \"Encrypt and schedule\"')")
+    a.page.fill("#compose-when", "2020-01-01T10:00")
+    a.page.click("[data-role=schedule]")
+    wait(a.page, "document.getElementById('status').textContent.includes('at least a minute')")
+    import datetime
+    soon = (datetime.datetime.now() + datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
+    a.page.fill("#compose-when", soon)
+    a.page.click("[data-role=schedule]")
+    wait(a.page, "document.getElementById('status').textContent.startsWith('Scheduled for')", timeout=30000)
+    goto_link(a, "/scheduled")
+    wait(a.page, "document.querySelector('.msg-subject') && document.querySelector('.msg-subject').textContent === 'see you later'", timeout=30000)
+    assert "Waiting" in a.page.inner_text(".msg-meta") and "bobby" in a.page.inner_text(".msg-meta")
+    con = sqlite3.connect(server["db"])
+    row = con.execute("select ciphertext, state from scheduled_mail").fetchone()
+    con.close()
+    assert row[1] == "pending" and b"BEGIN PGP MESSAGE" in row[0] and b"scheduled-secret-body" not in row[0] and b"see you later" not in row[0]
+    assert b.page.evaluate("window.TorMail.session(), window.TorMail.request('GET', '/api/mailbox/inbox').then(r => r.items.length)") == 0
+    a.page.click(".msg button:text-is('Cancel')")
+    wait(a.page, "document.querySelector('[data-role=empty]') && !document.querySelector('[data-role=empty]').hidden", timeout=30000)

@@ -42,6 +42,17 @@ def _federation_worker(app_: FastAPI, stop: threading.Event) -> None:
             log.error("event=federation_cycle_error")
 
 
+def _scheduled_worker(app_: FastAPI, stop: threading.Event) -> None:
+    """Sends scheduled mail that has come due. One failing cycle never stops it."""
+    from app.services import scheduled
+    st = app_.state
+    while not stop.wait(st.settings.scheduled_interval_seconds):
+        try:
+            scheduled.run_due(st.session_factory, st.settings)
+        except Exception:  # noqa: BLE001
+            log.error("event=scheduled_cycle_error")
+
+
 def _load_federation_identity(settings: Settings):
     if not settings.federation_enabled:
         return None
@@ -64,8 +75,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             worker = threading.Thread(target=_federation_worker, args=(app_, stop_worker), name="federation-worker", daemon=True)
             worker.start()
             app_.state.federation_worker = worker
+        sched_worker = threading.Thread(target=_scheduled_worker, args=(app_, stop_worker), name="scheduled-worker", daemon=True)
+        sched_worker.start()
         yield
         stop_worker.set()
+        sched_worker.join(timeout=5)
         if worker is not None:
             worker.join(timeout=5)
         if app_.state.federation_transport is not None:

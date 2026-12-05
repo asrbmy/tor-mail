@@ -152,12 +152,26 @@
       <p data-role="keychange-text"></p>
       <label class="check"><input type="checkbox" data-role="keychange-ok"> I verified the new key with this person through another channel, or I accept the risk.</label>
     </div>
+    <p class="row"><label for="compose-undo">Undo window</label>
+      <select id="compose-undo" data-role="undoseconds"><option value="0">None</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="20">20 seconds</option><option value="30">30 seconds</option></select>
+      <label for="compose-when">Send later (optional)</label>
+      <input id="compose-when" type="datetime-local" data-role="when"></p>
+    <p class="notice" data-role="undobar" hidden role="status"><span data-role="undotext"></span> <button type="button" class="secondary" data-role="undo">Undo</button></p>
     <p class="row"><button type="submit" data-role="send">Encrypt and send</button>
+    <button type="button" data-role="schedule">Encrypt and schedule</button>
     <button type="button" class="secondary" data-role="save">Save draft</button>
     <button type="button" class="secondary" data-role="discard" hidden>Discard draft</button></p>
   </form>
   <p class="hint">Subject and message are encrypted in your browser to the recipients' keys (and yours, so you can read your Sent folder).
     The server still sees who you write to, when, and the size.</p>
+</section></template>
+
+<template id="v-scheduled"><section>
+  <h1 tabindex="-1">Scheduled</h1>
+  <p class="hint">These messages are already encrypted in your browser. The server holds them until the chosen time and then sends them like any other message. It can see the recipients and the time, not the contents. Unlock your key to see subjects.</p>
+  <div data-role="unlock"></div>
+  <p class="state" data-role="empty" hidden>Nothing scheduled.</p>
+  <ul class="msglist" data-role="list"></ul>
 </section></template>
 
 <template id="v-drafts"><section>
@@ -292,6 +306,20 @@
     <p>A private messaging service for people on the same Tor-Mail server. It is a closed system: messages are not sent to Gmail, Outlook or any other email provider.</p>
     <p class="hint">No independent security audit has been done. Read <code>PRODUCTION_READINESS.md</code> and <code>THREAT_MODEL.md</code> in the project before relying on it.</p>
   </section>
+</section></template>
+
+<template id="v-contacts"><section>
+  <h1>Contacts</h1>
+  <p class="hint">Your contacts are encrypted in this browser to your own key. The server stores one unreadable blob and cannot see who is in it.</p>
+  <div data-role="unlock"></div>
+  <form data-role="form" class="stack" autocomplete="off">
+    <label for="contact-name">Name</label><input id="contact-name" data-role="name" maxlength="60" required>
+    <label for="contact-address">Address (<code>name</code> or <code>name@server.onion</code>)</label><input id="contact-address" data-role="address" maxlength="140" autocapitalize="none" spellcheck="false" required>
+    <label for="contact-note">Note (optional)</label><input id="contact-note" data-role="note" maxlength="200">
+    <button type="submit" data-role="save">Add contact</button> <button type="button" class="secondary" data-role="cancel" hidden>Cancel edit</button>
+  </form>
+  <p data-role="count" aria-live="polite"></p>
+  <ul class="contactlist" data-role="list"></ul>
 </section></template>
 
 <template id="v-keys"><section>

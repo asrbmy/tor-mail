@@ -20,11 +20,11 @@ Written so nobody (including the operator) assumes more than exists. Tor-Mail is
 - Remote key authenticity rests on the remote server + first-use pinning + people comparing fingerprints.
 
 ## Admin panel and advanced email/chat prompt
-- Mail: scheduled send, undo send. Threading is partial (see below).
+- Mail: threading is partial (see below).
 - Mail search exists but is in-browser only: it matches sender, subject and body of messages already loaded and decrypted in the session. The server cannot search ciphertext, so older unloaded mail is not searched.
 - Chat: folders, scheduled messages, message forwarding.
 - Groups: descriptions, avatars, fine-grained permissions, invitations.
-- Contacts book and global (local, in-browser) search.
+- Global (local, in-browser) search across mail and chat.
 - Keys: revocation, encrypted key backup, extra rotation tools.
 - Alerts: push/email notifications. MFA for ordinary users (admins have TOTP). Admin TOTP secrets are sealed with a key derived from TORMAIL_SECRET_KEY (stops database-only leaks; not full server compromise; key rotation requires re-enrolling).
 
@@ -38,3 +38,10 @@ Labels are one document per user, encrypted and signed in the browser to the use
 
 ## Threading (built, partial)
 New messages carry a random 128-bit conversation id inside the signed, encrypted payload; replies made with the Reply button keep it. The list has a "Group conversations" toggle (newest message per id, "N in conversation"), and an opened message has a "Show the rest of this conversation" button that decrypts the newest 50 messages of Inbox and of Sent in the browser and lists those with the same id, oldest first by server time. Limits: only the newest 50 of each of Inbox/Sent are scanned (older members are not found; Archive/Trash/Spam are not scanned); list grouping covers only messages already loaded in that folder; messages sent before this version, or replies typed as a new message, are not threaded (subjects are deliberately never used to guess); any participant can reuse an id, so the view can contain messages from anyone who knew it, each labelled with its own sender and signature state; actions on a grouped row apply to the message shown only; the grouping toggle is not remembered; the conversation view is a list of snippets, not a single merged reading page.
+
+## Contacts (built, with limits)
+One encrypted, signed document per user (`user_docs`, kind `contacts`; the same table will hold other encrypted per-user documents). The server sees owner, size, version and time, not names, addresses or notes. Limits: 500 contacts; the contacts list loads only while the key is unlocked; compose suggestions complete a whole address (browser datalist), not each entry of a comma-separated list; no import/export, groups of contacts or contact photos; no sync of "who has changed their key".
+
+## Undo send and scheduled send (built, with limits)
+**Undo send** is a hold in the browser tab (None / 5 / 10 / 20 / 30 s, default 10 s, remembered per browser): nothing is encrypted or sent until the window ends, Undo cancels it, and closing the tab during the window discards the message (it is not sent). It does not recall a message that has already been sent.
+**Scheduled send** (`scheduled_mail`): the browser encrypts and signs the message at scheduling time; the server holds the finished ciphertext and a background thread (every 30 s, `TORMAIL_SCHEDULED_INTERVAL_SECONDS`) sends it through the normal send path at the chosen time. The server sees the recipients and the time, never the contents; the ciphertext is erased after sending. Limits: 1 minute to 30 days ahead, 20 pending per user; recipients' keys are those at scheduling time (a key change later is not re-checked); the "written" time inside the message is the scheduling time; if the server is down at the due time the message is sent when it is back up; send-rate limits apply at delivery (rate-limited messages retry up to 5 times, other failures are shown on the Scheduled page, not silently dropped); suspended accounts do not send; the worker is per process and uses a claim step, but multi-instance behaviour is not load-tested; no scheduled chat messages yet; finished rows are purged after 7 days.

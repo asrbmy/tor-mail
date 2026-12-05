@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.deps import AuthContext, current_auth, get_db, require_csrf
 from app.routes.auth import Strict
 from app.services import mailbox as svc
+from app.services import scheduled
 
 router = APIRouter(prefix="/api", tags=["mailbox"])
 Folder = Literal["inbox", "sent", "trash", "archive", "starred", "important", "spam"]
@@ -145,6 +147,55 @@ def put_labels(body: LabelsIn, request: Request, auth: AuthContext = Depends(req
         return svc.put_labels(db, request.app.state.settings, auth.user, body.ciphertext, body.base_version)
     except svc.LabelsConflict as e:
         raise HTTPException(409, f"Your labels changed elsewhere (version {e.current}). Reload and try again.") from None
+    except svc.MailboxError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+class ScheduleIn(Strict):
+    recipients: list[str] = Field(min_length=1, max_length=100)
+    ciphertext: str = Field(max_length=700_000)
+    deliver_at: datetime
+
+
+@router.post("/scheduled", status_code=201)
+def schedule(body: ScheduleIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    when = body.deliver_at
+    if when.tzinfo is not None:
+        when = when.astimezone(timezone.utc).replace(tzinfo=None)
+    try:
+        return scheduled.create(db, request.app.state.settings, auth.user, body.recipients, body.ciphertext, when)
+    except (scheduled.ScheduleError, svc.MailboxError) as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@router.get("/scheduled")
+def list_scheduled(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    return {"items": scheduled.listing(db, auth.user)}
+
+
+@router.delete("/scheduled/{sched_id}")
+def cancel_scheduled(sched_id: uuid.UUID, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    if not scheduled.cancel(db, auth.user, sched_id):
+        raise HTTPException(404, "Nothing to cancel (it may already have been sent).")
+    return {"result": "cancelled"}
+
+
+@router.get("/docs/{kind}")
+def get_doc(kind: str, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    try:
+        return svc.get_doc(db, auth.user, kind)
+    except svc.NotFound:
+        raise HTTPException(404, "Unknown document") from None
+
+
+@router.put("/docs/{kind}")
+def put_doc(kind: str, body: LabelsIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        return svc.put_doc(db, request.app.state.settings, auth.user, kind, body.ciphertext, body.base_version)
+    except svc.NotFound:
+        raise HTTPException(404, "Unknown document") from None
+    except svc.LabelsConflict as e:
+        raise HTTPException(409, f"This changed elsewhere (version {e.current}). Reload and try again.") from None
     except svc.MailboxError as e:
         raise HTTPException(422, str(e)) from None
 

@@ -466,3 +466,18 @@ def test_labels_document_is_private_versioned_and_refuses_plaintext(trio, app, t
     big = "-----BEGIN PGP MESSAGE-----\n\n" + "A" * (app.state.settings.max_labels_bytes + 10) + "\n-----END PGP MESSAGE-----"
     assert a[0].put("/api/labels", headers=a[1], json={"ciphertext": big, "base_version": 2}).status_code in (413, 422)
     assert new_client(app).get("/api/labels").status_code == 401
+
+
+def test_generic_encrypted_documents_are_private_versioned_and_whitelisted(trio):
+    a, m = trio["alice"], trio["mallory"]
+    put = lambda who, kind, tag, base: who[0].put(f"/api/docs/{kind}", headers=who[1], json={"ciphertext": armor(tag), "base_version": base})
+    assert a[0].get("/api/docs/contacts").json() == {"version": 0, "ciphertext": None}
+    assert put(a, "contacts", "c1", 0).json() == {"version": 1}
+    assert put(a, "contacts", "stale", 0).status_code == 409
+    assert put(a, "contacts", "c2", 1).json() == {"version": 2}
+    assert put(a, "chatfolders", "f1", 0).json() == {"version": 1}          # kinds do not share versions
+    assert "c2" in a[0].get("/api/docs/contacts").json()["ciphertext"]
+    assert m[0].get("/api/docs/contacts").json()["version"] == 0           # nobody else sees it
+    assert put(a, "anything-else", "x", 0).status_code == 404               # only known kinds
+    assert a[0].put("/api/docs/contacts", headers=a[1], json={"ciphertext": "plain text", "base_version": 2}).status_code == 422
+    assert a[0].put("/api/docs/contacts", json={"ciphertext": armor(), "base_version": 2}).status_code == 403

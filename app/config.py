@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     chat_new_per_hour: int = Field(default=30, ge=1)
     chat_user_blob_quota_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)   # stored attachments per account
     max_drafts_per_user: int = Field(default=50, ge=1, le=500)
+    scheduled_max_pending: int = Field(default=20, ge=1, le=500)
+    scheduled_max_days: int = Field(default=30, ge=1, le=365)
+    scheduled_interval_seconds: float = Field(default=30.0, ge=0.2, le=600)
     max_labels_bytes: int = Field(default=400_000, ge=1_000, le=5_000_000)
     mail_user_sent_quota_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)  # stored sent mail per account
 

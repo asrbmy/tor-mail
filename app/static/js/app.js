@@ -164,6 +164,8 @@
     { re: /^\/message\/(inbox|starred|archive|important|spam|sent|trash)\/([0-9a-f-]{36})$/, view: viewMessage, auth: true },
     { re: /^\/settings$/, view: viewSettings, auth: true },
     { re: /^\/keys$/, view: viewKeys, auth: true },
+    { re: /^\/contacts$/, view: viewContacts, auth: true },
+    { re: /^\/scheduled$/, view: viewScheduled, auth: true },
     { re: /^\/privacy$/, view: viewPrivacy, auth: null },
   ];
 
@@ -580,8 +582,17 @@
       var d = await M.openDraft(await M.getDraft(draftId));
       to.value = d.to; subj.value = d.subject; body.value = d.body; threadId = d.thread || threadId; say('Draft loaded.');
     }
+    var contactList = document.createElement('datalist'); contactList.id = 'contact-suggest'; node.appendChild(contactList); to.setAttribute('list', 'contact-suggest');
+    function loadContacts() {       // suggestions come from your encrypted contacts, read only after the key is unlocked
+      if (!M.state.unlocked.length) { return Promise.resolve(); }
+      return M.loadDoc('contacts').then(function (d) {
+        clear(contactList);
+        ((d.data && d.data.list) || []).forEach(function (c) { var o = document.createElement('option'); o.value = c.address; o.label = c.name; contactList.appendChild(o); });
+      }, function () { /* suggestions are optional */ });
+    }
+    loadContacts();
     var threadId = C.isThreadId(params.get('thread')) ? params.get('thread') : null;     // set when replying: keeps the conversation together
-    mountUnlock(role(node, 'unlock'), loadDraft);
+    mountUnlock(role(node, 'unlock'), function () { loadContacts(); return loadDraft(); });
     loadDraft().catch(onError);
     saveBtn.addEventListener('click', guard(async function () {
       if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
@@ -595,8 +606,29 @@
       await M.deleteDraft(draftId); draftId = null; discardBtn.hidden = true; to.value = ''; subj.value = ''; body.value = '';
       history.replaceState(null, '', '/compose'); say('Draft discarded.');
     }));
-    form.addEventListener('submit', guard(async function () {
-      if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
+    var undoSel = role(node, 'undoseconds'), undoBar = role(node, 'undobar'), undoText = role(node, 'undotext'), undoBtn = role(node, 'undo'), whenIn = role(node, 'when');
+    try { var savedUndo = window.localStorage.getItem('tm_undo_seconds'); undoSel.value = savedUndo !== null && /^(0|5|10|20|30)$/.test(savedUndo) ? savedUndo : '10'; } catch (e0) { undoSel.value = '10'; }
+    undoSel.addEventListener('change', function () { try { window.localStorage.setItem('tm_undo_seconds', undoSel.value); } catch (e1) { /* a per-browser convenience only */ } });
+    var undoTimer = null, undoCancel = null;
+    // Holds the message in this tab for the undo window. Nothing has been encrypted or sent yet; closing the tab during the window discards it.
+    function undoWindow(seconds) {
+      return new Promise(function (resolve) {
+        if (!seconds) { resolve(true); return; }
+        var left = seconds;
+        function tick() { undoText.textContent = 'Sending in ' + left + ' s. Closing this tab now would discard the message.'; }
+        undoBar.hidden = false; tick(); form.querySelectorAll('input,textarea,select').forEach(function (x) { x.disabled = true; });
+        function finish(go) {
+          clearInterval(undoTimer); undoBar.hidden = true; undoCancel = null;
+          form.querySelectorAll('input,textarea,select').forEach(function (x) { x.disabled = false; });
+          resolve(go);
+        }
+        undoCancel = function () { finish(false); };
+        undoTimer = setInterval(function () { left--; if (left <= 0) { finish(true); } else { tick(); } }, 1000);
+      });
+    }
+    undoBtn.addEventListener('click', function () { if (undoCancel) { undoCancel(); say('Cancelled. Nothing was sent.'); } });
+
+    function readRecipients() {
       var seen = {}, names = to.value.split(/[\s,;]+/).map(function (s) { return s.toLowerCase(); }).filter(function (s) {
         if (!s || seen[s]) { return false; } seen[s] = 1; return true;
       });
@@ -604,6 +636,29 @@
       var bad = names.filter(function (n) { return !NAME_RE.test(n); });
       if (bad.length) { throw new Error('Not a valid username: ' + bad[0]); }
       if (!body.value.trim()) { throw new Error('The message is empty.'); }
+      return names;
+    }
+
+    role(node, 'schedule').addEventListener('click', guard(async function () {
+      if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
+      var names = readRecipients();
+      if (!whenIn.value) { throw new Error('Choose when to send it.'); }
+      var at = new Date(whenIn.value);           // the browser's local time
+      if (isNaN(at.getTime()) || at.getTime() < Date.now() + 60000) { throw new Error('Choose a time at least a minute from now.'); }
+      var accept = role(node, 'keychange-ok').checked ? changed.slice() : [];
+      var res = await M.send(names, subj.value, body.value, { acceptKeyChange: accept, thread: threadId, scheduleAt: at });
+      threadId = null; to.value = ''; subj.value = ''; body.value = ''; whenIn.value = '';
+      if (draftId) { try { await M.deleteDraft(draftId); } catch (e2) { /* already gone */ } draftId = null; discardBtn.hidden = true; history.replaceState(null, '', '/compose'); }
+      say('Scheduled for ' + fmt(Date.parse(res.deliver_at)) + '. It is encrypted already; you can cancel it on the Scheduled page until then.');
+    }));
+
+    form.addEventListener('submit', guard(async function () {
+      if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
+      if (undoCancel) { return; }
+      var names = readRecipients();
+      if (whenIn.value) { throw new Error('You chose a time: use "Encrypt and schedule", or clear the time to send now.'); }
+      var go = await undoWindow(parseInt(undoSel.value, 10) || 0);
+      if (!go) { return; }
       var accept = role(node, 'keychange-ok').checked ? changed.slice() : [];
       var btn = role(node, 'send');
       btn.disabled = true; say('Encrypting and sending...');
@@ -627,6 +682,87 @@
       } finally { btn.disabled = false; }
     }));
     return { node: node, title: 'New message' };
+  }
+
+  // ---- contacts (one encrypted document; see mail.js loadDoc/changeDoc) ---------------------------------------------------
+  var CONTACT_MAX = 500;
+  function viewContacts() {
+    var node = clone('v-contacts'), listEl = role(node, 'list'), countEl = role(node, 'count');
+    var form = role(node, 'form'), nameIn = role(node, 'name'), addrIn = role(node, 'address'), noteIn = role(node, 'note');
+    var saveBtn = role(node, 'save'), cancelBtn = role(node, 'cancel'), contacts = [], editing = null;
+    function normalize(a) { return String(a || '').trim().toLowerCase(); }
+    function render() {
+      clear(listEl);
+      contacts.slice().sort(function (x, y) { return x.name.toLowerCase() < y.name.toLowerCase() ? -1 : 1; }).forEach(function (c) {
+        var li = el('li', 'contact'), who = el('span', 'contact-name', c.name), addr = el('span', 'contact-addr', ' ' + c.address);
+        var write = el('a', 'button secondary small', 'Write'); write.href = '/compose?to=' + encodeURIComponent(c.address); write.setAttribute('data-link', '');
+        var edit = el('button', 'secondary small', 'Edit'); edit.type = 'button';
+        var del = el('button', 'secondary small', 'Delete'); del.type = 'button';
+        edit.addEventListener('click', function () { editing = c.address; nameIn.value = c.name; addrIn.value = c.address; noteIn.value = c.note || ''; saveBtn.textContent = 'Save changes'; cancelBtn.hidden = false; nameIn.focus(); });
+        del.addEventListener('click', guard(async function () {
+          if (!window.confirm('Delete the contact "' + c.name + '"?')) { return; }
+          await save(function (list) { return list.filter(function (x) { return x.address !== c.address; }); }); say('Contact deleted.');
+        }));
+        li.appendChild(who); li.appendChild(addr); if (c.note) { li.appendChild(el('span', 'contact-note', ' — ' + c.note)); }
+        li.appendChild(write); li.appendChild(edit); li.appendChild(del); listEl.appendChild(li);
+      });
+      countEl.textContent = contacts.length ? contacts.length + ' contact' + (contacts.length === 1 ? '' : 's') : 'No contacts yet.';
+    }
+    // the document is {list: [...]}; mutate functions work on the array
+    async function save(mutate) {
+      var r = await M.changeDoc('contacts', function (data) { return { list: mutate((data && data.list) || []) }; });
+      contacts = r.data.list; render();
+    }
+    async function load() {
+      if (!M.state.unlocked.length) { countEl.textContent = 'Unlock your key to see your contacts.'; clear(listEl); return; }
+      var d = await M.loadDoc('contacts'); contacts = (d.data && d.data.list) || []; render();
+    }
+    function resetForm() { editing = null; form.reset(); saveBtn.textContent = 'Add contact'; cancelBtn.hidden = true; }
+    cancelBtn.addEventListener('click', resetForm);
+    form.addEventListener('submit', guard(async function (ev) {
+      ev.preventDefault();
+      var c = { name: nameIn.value.trim().slice(0, 60), address: normalize(addrIn.value), note: noteIn.value.trim().slice(0, 200) };
+      if (!c.name) { throw new Error('Give the contact a name.'); }
+      if (!NAME_RE.test(c.address)) { throw new Error('That address does not look right. Use name or name@server.onion.'); }
+      var was = editing;
+      await save(function (list) {
+        var rest = list.filter(function (x) { return x.address !== (was || c.address) && x.address !== c.address; });
+        if (rest.length >= CONTACT_MAX) { throw new Error('You can keep at most ' + CONTACT_MAX + ' contacts.'); }
+        rest.push(c); return rest;
+      });
+      resetForm(); say('Contact saved.');
+    }));
+    mountUnlock(role(node, 'unlock'), load);
+    return load().then(function () { return { node: node, title: 'Contacts' }; });
+  }
+
+  // ---- scheduled mail --------------------------------------------------------------------------------------------------------
+  function viewScheduled() {
+    var node = clone('v-scheduled'), listEl = role(node, 'list'), emptyEl = role(node, 'empty');
+    var STATE = { pending: 'Waiting', sending: 'Sending', sent: 'Sent', failed: 'Failed', cancelled: 'Cancelled' };
+    async function paint() {
+      clear(listEl);
+      var data = await M.listScheduled();
+      emptyEl.hidden = data.items.length > 0;
+      for (var i = 0; i < data.items.length; i++) {
+        var it = data.items[i], li = el('li', 'msg'), head = el('div', 'msg-main');
+        var subject = '(unlock to see the subject)';
+        if (it.ciphertext && M.state.unlocked.length) {
+          try { var v = await M.open({ ciphertext: it.ciphertext, sender: null }, 'sent'); subject = v.subject || '(no subject)'; } catch (e) { subject = '(cannot decrypt)'; }
+        } else if (!it.ciphertext) { subject = '(contents removed after sending)'; }
+        head.appendChild(el('span', 'msg-subject', subject));
+        li.appendChild(head);
+        li.appendChild(el('p', 'msg-meta', 'To ' + it.recipients.join(', ') + ' · ' + (it.state === 'sent' ? 'sent ' : 'sends ') + fmt(Date.parse(it.deliver_at)) + ' · ' + (STATE[it.state] || it.state) + (it.error ? ' (' + it.error + ')' : '')));
+        if (it.state === 'pending' || it.state === 'failed') {
+          var b = el('button', 'secondary small', it.state === 'failed' ? 'Remove' : 'Cancel'); b.type = 'button';
+          b.addEventListener('click', guard(async function (id) { await M.cancelScheduled(id); say('Removed.'); await paint(); }.bind(null, it.id)));
+          li.appendChild(b);
+        }
+        listEl.appendChild(li);
+      }
+    }
+    mountUnlock(role(node, 'unlock'), paint);
+    return paint().then(function () { return { node: node, title: 'Scheduled' }; });
   }
 
   function viewDrafts() {

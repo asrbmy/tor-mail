@@ -15,7 +15,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Draft, MailLabels, FederationJob, Folder, Message, MessageRecipient, RemoteServer, User, utcnow
+from app.models import Draft, MailLabels, UserDoc, FederationJob, Folder, Message, MessageRecipient, RemoteServer, User, utcnow
 from app.models import UserKey
 from app.security import policy, ratelimit
 
@@ -529,5 +529,39 @@ def put_labels(db: Session, settings: Settings, user: User, ciphertext: str, bas
         db.add(MailLabels(user_id=user.id, ciphertext=raw, size_bytes=len(raw), version=1, updated_at=now or utcnow()))
     else:
         row.ciphertext, row.size_bytes, row.version, row.updated_at = raw, len(raw), current + 1, now or utcnow()
+    db.commit()
+    return {"version": current + 1}
+
+
+# ---- generic encrypted per-user documents ----------------------------------------------------------------
+DOC_KINDS = ("contacts", "chatfolders")
+
+
+def _kind(kind: str) -> str:
+    if kind not in DOC_KINDS:
+        raise NotFound
+    return kind
+
+
+def get_doc(db: Session, user: User, kind: str) -> dict:
+    row = db.get(UserDoc, (user.id, _kind(kind)))
+    if row is None:
+        return {"version": 0, "ciphertext": None}
+    return {"version": row.version, "ciphertext": row.ciphertext.decode(), "updated_at": _iso(row.updated_at)}
+
+
+def put_doc(db: Session, settings: Settings, user: User, kind: str, ciphertext: str, base_version: int) -> dict:
+    kind = _kind(kind)
+    raw = validate_ciphertext(ciphertext, settings)
+    if len(raw) > settings.max_labels_bytes:
+        raise MailboxError("document too large")
+    row = db.get(UserDoc, (user.id, kind))
+    current = row.version if row else 0
+    if base_version != current:
+        raise LabelsConflict(current)
+    if row is None:
+        db.add(UserDoc(user_id=user.id, kind=kind, ciphertext=raw, size_bytes=len(raw), version=1, updated_at=utcnow()))
+    else:
+        row.ciphertext, row.size_bytes, row.version, row.updated_at = raw, len(raw), current + 1, utcnow()
     db.commit()
     return {"version": current + 1}
