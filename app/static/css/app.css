@@ -213,6 +213,9 @@ main:has(.chats) { max-width: 70rem; }
 .timer-select { width: auto; max-width: 9rem; min-height: 2.5rem; flex: 0 0 auto; }
 @media (max-width: 480px) { .timer-select { max-width: 6.5rem; } }
 .composer textarea { flex: 1; min-height: 44px; resize: none; max-height: 10rem; }
+.schedbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; background: var(--surface); padding: .3rem .7rem; border-radius: var(--radius); margin-bottom: .4rem; }
+.schedbar .hint { flex-basis: 100%; margin: 0; }
+.schedlist { list-style: none; margin: 0 0 .4rem; padding: 0 .7rem; font-size: .9rem; }
 .replybar { display: flex; justify-content: space-between; gap: .5rem; align-items: center; background: var(--surface); padding: .3rem .7rem; border-radius: var(--radius); margin-bottom: .4rem; font-size: .9rem; }
 .attachbar { list-style: none; padding: 0; margin: 0 0 .3rem; display: flex; flex-wrap: wrap; gap: .4rem; }
 .attachbar li { background: var(--surface); border-radius: 999px; padding: .15rem .7rem; font-size: .9rem; }
@@ -423,3 +426,10 @@ fieldset.choice { border: 0; padding: 0; margin: 0; }
 .admin dialog.confirm .button { width: auto; }
 .admin dialog.confirm .row { display: flex; gap: .6rem; justify-content: flex-end; margin-top: 1rem; }
 .admin dialog.confirm input { width: 100%; }
+
+.avatar-img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.avatar { overflow: hidden; }
+.invitebox { background: var(--surface); border-radius: var(--radius); padding: .5rem .8rem; margin-bottom: .6rem; }
+.invitebox h2 { font-size: 1rem; margin: 0 0 .3rem; }
+.invitebox ul, [data-role=openinvites] { list-style: none; padding: 0; margin: 0; }
+.groupdesc { white-space: pre-wrap; }

@@ -85,3 +85,21 @@ class FederationBlobIn(Base):
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class FederationRotation(Base):
+    """Our own key-rotation statement waiting to be delivered to one trusted peer. The statement is public (a new public key signed by
+    the old key) and is retried with back-off until the peer acknowledges it, refuses it, or the attempts run out."""
+
+    __tablename__ = "federation_rotations"
+    __table_args__ = (Index("ix_federation_rotations_due", "state", "next_attempt_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    server: Mapped[str] = mapped_column(String(70), nullable=False)
+    statement: Mapped[str] = mapped_column(Text, nullable=False)          # JSON {server, new_key, signature}
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default="queued")   # queued | sending | delivered | refused | dead
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    last_error: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

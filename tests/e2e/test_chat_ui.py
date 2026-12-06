@@ -515,3 +515,174 @@ def test_pin_mute_and_archive_are_local_view_settings(make, server, tmp_path):
     a.page.click("[data-role=archivechat]")
     a.page.click("[data-filter=all]")
     wait(a.page, "document.querySelectorAll('.chatrow').length === 2")
+
+
+def test_global_search_finds_mail_and_chat_in_the_browser_and_sends_nothing_to_the_server(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    a.page.evaluate("async () => { await window.TorMail.send(['bobby'], 'zebra report', 'the quokka is on page two', {}); }")
+    a.page.evaluate("async () => { await window.TorMail.send(['bobby'], 'lunch', 'nothing to see', {}); }")
+    start_direct(a, "bobby")
+    write(a, "who let the quokka into the chat?")
+    wait(a.page, "document.querySelectorAll('.bubble-text').length === 1", timeout=30000)
+    write(a, "unrelated words here")
+    wait(a.page, "document.querySelectorAll('.bubble-text').length === 2", timeout=30000)
+    seen = []
+    b.page.on("request", lambda r: seen.append(r.url + (r.post_data or "")))
+    goto_link(b, "/search")
+    wait(b.page, "document.querySelector('[data-role=q]')", timeout=30000)
+    b.page.fill("[data-role=q]", "QuoKKa")                                         # case-insensitive
+    b.page.click("[data-role=go]")
+    wait(b.page, "/result/.test(document.querySelector('[data-role=progress]').textContent)", timeout=60000)
+    assert "2 results" in b.page.inner_text("[data-role=progress]")
+    assert b.page.inner_text("[data-role=mailhits] .msg-subject") == "zebra report"
+    assert b.page.inner_text("[data-role=mailhits] mark").lower() == "quokka"
+    assert "let the " in b.page.inner_text("[data-role=chathits] .snippet")
+    href = b.page.get_attribute("[data-role=chathits] a", "href")
+    assert href.startswith("/chats/") and len(href) == 43
+    assert not [u for u in seen if "quokka" in u.lower()]                          # the search words never left the browser
+    b.page.uncheck("[data-role=inchat]")                                           # mail only
+    b.page.click("[data-role=go]")
+    wait(b.page, "document.querySelector('[data-role=progress]').textContent.startsWith('1 result ')", timeout=60000)
+    assert b.page.locator("[data-role=chathits] li").count() == 0
+    b.page.fill("[data-role=q]", "no-such-thing")
+    b.page.click("[data-role=go]")
+    wait(b.page, "document.querySelector('[data-role=progress]').textContent.startsWith('0 results')", timeout=60000)
+    # a hit opens the thing it found
+    b.page.fill("[data-role=q]", "quokka")
+    b.page.click("[data-role=go]")
+    wait(b.page, "document.querySelector('[data-role=progress]').textContent.startsWith('1 result ')", timeout=60000)
+    b.page.click("[data-role=mailhits] .msg-subject")
+    wait(b.page, "location.pathname.startsWith('/message/inbox/')")
+    wait(b.page, "document.querySelector('.body') && document.querySelector('.body').textContent.includes('quokka')", timeout=30000)
+
+
+def test_chat_folders_are_encrypted_filter_the_list_and_forwarding_sends_text_to_another_chat(make, tmp_path, server):
+    import sqlite3
+    a, b, c = (ready_user(make, tmp_path, n) for n in ("alice", "bobby", "carol"))
+    start_direct(a, "bobby")
+    write(a, "folder test hello")
+    wait(a.page, "document.querySelectorAll('.bubble-text').length === 1", timeout=30000)
+    start_direct(a, "carol")
+    write(a, "chat with carol")
+    wait(a.page, "document.querySelectorAll('.bubble-text').length === 1", timeout=30000)
+    # open Bobby's chat, make a folder for it through the info panel
+    open_chat_with(a, "bobby")
+    a.page.click("[data-role=infobtn]") if a.page.query_selector("[data-role=infobtn]") else a.page.click("button:has-text('Info')")
+    wait(a.page, "document.querySelector('[data-role=newfolder]')", timeout=30000)
+    a.page.fill("[data-role=newfolder]", "Secret Friends")
+    a.page.click("[data-role=folderform] button")
+    wait(a.page, "document.getElementById('status').textContent.startsWith('Saved.')", timeout=30000)
+    con = sqlite3.connect(server["db"])
+    rows = con.execute("select kind, ciphertext from user_docs").fetchall()
+    con.close()
+    assert [r[0] for r in rows] == ["chatfolders"] and b"Secret" not in rows[0][1] and b"BEGIN PGP MESSAGE" in rows[0][1]
+    # the list can now be filtered by that folder
+    goto_link(a, "/chats")
+    wait(a.page, "document.querySelectorAll('.chatrow').length === 2 && !document.querySelector('[data-role=folderwrap]').hidden", timeout=30000)
+    a.page.select_option("[data-role=folderfilter]", label="Secret Friends")
+    wait(a.page, "document.querySelectorAll('.chatrow').length === 1", timeout=30000)
+    assert "bobby" in a.page.inner_text(".chatrow strong")
+    # forward Bobby's message to Carol
+    a.page.click(".chatrow")
+    wait(a.page, "document.querySelector('.bubble-text')", timeout=30000)
+    a.page.click(".bubble-actions [data-act=forward]")
+    a.page.select_option("[data-role=fwdto]", label="carol")
+    a.page.click("[data-role=forwardbar] button[type=submit]")
+    wait(a.page, "document.getElementById('status').textContent === 'Forwarded.'", timeout=30000)
+    open_chat_with(c, "alice")
+    wait(c.page, "[...document.querySelectorAll('.bubble-text')].some(e => e.textContent.includes('folder test hello'))", timeout=30000)
+    forwarded = [t for t in bubble_texts(c) if "folder test hello" in t][0]
+    assert forwarded.startswith("Forwarded from alice:")
+    # delete the folder: the chats stay
+    goto_link(a, "/chats")
+    wait(a.page, "!document.querySelector('[data-role=folderwrap]').hidden", timeout=30000)
+    a.page.select_option("[data-role=folderfilter]", label="Secret Friends")
+    a.page.once("dialog", lambda d: d.accept())
+    a.page.click("[data-role=delfolder]")
+    wait(a.page, "document.querySelector('[data-role=folderwrap]').hidden && document.querySelectorAll('.chatrow').length === 2", timeout=30000)
+
+
+def test_scheduled_chat_message_is_stored_encrypted_listed_and_can_be_cancelled(make, tmp_path, server):
+    import datetime
+    import sqlite3
+    a, b = (ready_user(make, tmp_path, n) for n in ("alice", "bobby"))
+    start_direct(a, "bobby")
+    a.page.fill("#chat-text", "secret kiwi plan")
+    a.page.click("[data-role=schedopen]")
+    when = (datetime.datetime.now() + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+    a.page.fill("[data-role=schedat]", when)
+    a.page.click("[data-role=schedgo]")
+    wait(a.page, "document.querySelector('[data-role=schedlist] li') && document.querySelector('[data-role=schedlist]').textContent.includes('secret kiwi plan')", timeout=30000)
+    con = sqlite3.connect(server["db"])
+    rows = con.execute("select ciphertext, state from scheduled_chat").fetchall()
+    con.close()
+    assert len(rows) == 1 and rows[0][1] == "pending" and b"kiwi" not in rows[0][0] and b"BEGIN PGP MESSAGE" in rows[0][0]
+    assert a.page.input_value("#chat-text") == ""
+    a.page.click("[data-sched-cancel]")
+    wait(a.page, "document.querySelector('[data-role=schedlist]').hidden", timeout=30000)
+    con = sqlite3.connect(server["db"])
+    assert con.execute("select state, length(ciphertext) from scheduled_chat").fetchall() == [("cancelled", 0)]
+    con.close()
+
+
+def _png(path):
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + bytes([200, 30, 30]) * 40 for _ in range(40))
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 40, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def test_group_description_avatar_write_permission_and_invitations(make, tmp_path, server):
+    import sqlite3
+    a, b, c = (ready_user(make, tmp_path, n) for n in ("alice", "bobby", "carol"))
+    goto_link(a, "/chats")
+    a.page.click("a[href='/chats/new']")
+    a.page.fill("#nc-title", "Gardeners")
+    a.page.fill("#nc-members", "bobby")
+    a.page.click("form[data-role=group] button")
+    wait(a.page, "/^\\/chats\\/[0-9a-f-]{36}$/.test(location.pathname)", timeout=30000)
+    write(a, "welcome")
+    # details: description + picture, then admins-only writing
+    png = tmp_path / "pic.png"
+    _png(png)
+    a.page.click("[data-role=infobtn]")
+    wait(a.page, "document.querySelector('[data-role=detailsform]:not([hidden])')", timeout=30000)
+    a.page.fill("#group-desc", "We talk about kiwi vines")
+    a.page.set_input_files("[data-role=grouppic]", str(png))
+    a.page.click("form[data-role=detailsform] button")
+    wait(a.page, "document.getElementById('status').textContent.startsWith('Group details saved')", timeout=30000)
+    wait(a.page, "document.querySelector('.thread-head .avatar img, header .avatar img')", timeout=30000)
+    a.page.select_option("[data-role=policy]", "admins")
+    wait(a.page, "document.getElementById('status').textContent.startsWith('Only admins')", timeout=30000)
+    # bobby sees the description and picture; cannot write
+    goto_link(b, "/chats")
+    wait(b.page, "document.querySelector('.chatrow .avatar img')", timeout=40000)
+    b.page.click(".chatrow")
+    wait(b.page, "document.querySelector('.bubble-text')", timeout=30000)
+    b.page.click("[data-role=infobtn]")
+    wait(b.page, "document.querySelector('[data-role=groupdesc]:not([hidden])')", timeout=30000)
+    assert "kiwi vines" in b.page.inner_text("[data-role=groupdesc]")
+    assert b.page.is_hidden("[data-role=policywrap]") and b.page.is_hidden("[data-role=inviteform]")
+    b.page.click("[data-role=infobtn]")
+    write(b, "can I talk?")
+    wait(b.page, "/admins/i.test(document.getElementById('status').textContent) || document.querySelector('[role=alert]') && /admins/i.test(document.querySelector('[role=alert]').textContent)", timeout=30000)
+    # alice invites carol; carol joins and reads title + description
+    a.page.fill("#invite-name", "carol")
+    a.page.click("form[data-role=inviteform] button")
+    wait(a.page, "document.querySelector('[data-cancel-invite]')", timeout=30000)
+    con = sqlite3.connect(server["db"])
+    blob = con.execute("select meta_ciphertext from chat_invites").fetchone()[0]
+    con.close()
+    assert b"kiwi" not in blob and b"Gardeners" not in blob and b"BEGIN PGP MESSAGE" in blob
+    goto_link(c, "/chats")
+    wait(c.page, "document.querySelector('[data-invite-accept]')", timeout=40000)
+    assert c.page.query_selector(".chatrow") is None
+    c.page.click("[data-invite-accept]")
+    wait(c.page, "[...document.querySelectorAll('.chatrow strong')].some(e => e.textContent === 'Gardeners')", timeout=40000)
+    c.page.click(".chatrow")
+    c.page.click("[data-role=infobtn]")
+    wait(c.page, "document.querySelector('[data-role=groupdesc]:not([hidden])')", timeout=30000)
+    assert "kiwi vines" in c.page.inner_text("[data-role=groupdesc]")

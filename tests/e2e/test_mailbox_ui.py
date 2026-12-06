@@ -392,3 +392,60 @@ def test_scheduled_send_is_encrypted_listed_cancelable_and_delivered(make, tmp_p
     assert b.page.evaluate("window.TorMail.session(), window.TorMail.request('GET', '/api/mailbox/inbox').then(r => r.items.length)") == 0
     a.page.click(".msg button:text-is('Cancel')")
     wait(a.page, "document.querySelector('[data-role=empty]') && !document.querySelector('[data-role=empty]').hidden", timeout=30000)
+
+
+def _send_error(user, to):
+    return user.page.evaluate("""async (to) => { try { await window.TorMail.send([to], 'hello', 'text', {acceptKeyChange: [to]}); return 'sent'; } catch (e) { return e.name + ': ' + e.message; } }""", to)
+
+
+def test_key_revocation_is_verified_by_contacts_and_old_mail_stays_readable(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    send_mail(a, "bobby", "before revocation")
+    send_mail(b, "alice", "bob pins alice here")                                  # bobby now has alice's key pinned
+    goto_link(a, "/keys")
+    wait(a.page, "document.getElementById('s-revoke') && !document.getElementById('s-revoke').hidden", timeout=30000)
+    with a.page.expect_download() as dl:                                          # a certificate can be made without revoking
+        a.page.click("#f-revcert button")
+    cert_path = tmp_path / "alice-revocation.asc"
+    dl.value.save_as(cert_path)
+    assert "BEGIN PGP PUBLIC KEY BLOCK" in cert_path.read_text()
+    assert _send_error(b, "alice") == "sent"                                      # still not revoked: the download changed nothing
+    a.page.fill("#rev-confirm", "nope")
+    a.page.click("#f-revoke button")                                              # typed confirmation is required
+    wait(a.page, "document.getElementById('status').textContent.includes('Type REVOKE')")
+    a.page.fill("#rev-confirm", "REVOKE")
+    with a.page.expect_download():
+        a.page.click("#f-revoke button")
+    wait(a.page, "document.getElementById('status').textContent.startsWith('Key revoked')", timeout=60000)
+    wait(a.page, "document.getElementById('h-create').textContent === 'Create your encryption key'")
+    hist = a.page.inner_text("#key-history")
+    assert "revoked" in hist
+    err = _send_error(b, "alice")                                                 # bobby is told, and the proof checks out
+    assert err.startswith("RevokedKeyError") and "revoked their key" in err and "genuine" in err
+    # rotation continues: a new key makes alice reachable again (bobby must accept the key change, as for any new key)
+    a.create_key(tmp_path)                                                        # same passphrase, so the old key unlocks with it too
+    assert _send_error(b, "alice") == "sent"
+    # alice can still read mail received under the old, revoked key
+    open_box(a, "/inbox")
+    assert "bob pins alice here" in subjects(a.page)
+
+
+def test_publishing_a_certificate_for_the_wrong_key_is_refused_in_the_browser(make, tmp_path):
+    a, b = ready_user(make, tmp_path, "alice"), ready_user(make, tmp_path, "bobby")
+    wait(a.page, "document.getElementById('s-revoke') && !document.getElementById('s-revoke').hidden", timeout=30000)
+    with a.page.expect_download() as dl:
+        a.page.click("#f-revcert button")
+    cert = tmp_path / "alice-cert.asc"
+    dl.value.save_as(cert)
+    wait(b.page, "document.getElementById('s-revoke') && !document.getElementById('s-revoke').hidden", timeout=30000)
+    b.page.set_input_files("#rev-file", str(cert))                                # alice's certificate, offered for bobby's key
+    b.page.click("#f-revpublish button")
+    try:
+        wait(b.page, "document.getElementById('status').textContent.includes('not a revocation certificate for your current key')", timeout=30000)
+    except AssertionError:
+        raise AssertionError("status was: " + b.page.inner_text("#status"))
+    assert b.page.evaluate("window.TorMail.request('GET', '/api/keys/me').then(r => r.fingerprint.length)") > 0   # bobby's key is untouched
+    a.page.set_input_files("#rev-file", str(cert))                                # her own certificate is accepted (a lost-key recovery path)
+    a.page.click("#f-revpublish button")
+    wait(a.page, "document.getElementById('status').textContent.startsWith('Key revoked with your saved certificate')", timeout=60000)
+    assert a.page.evaluate("window.TorMail.request('GET', '/api/keys/me').then(() => 'active', () => 'gone')") == "gone"

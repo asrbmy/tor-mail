@@ -33,22 +33,25 @@ BASE_DIR = Path(__file__).parent
 
 def _federation_worker(app_: FastAPI, stop: threading.Event) -> None:
     """Background delivery loop. Runs only when federation is enabled; one failing cycle never stops it."""
-    from app.federation import outbox
+    from app.federation import outbox, rotation
     st = app_.state
     while not stop.wait(st.settings.federation_worker_interval_seconds):
         try:
             outbox.run_cycle(st.session_factory, st.settings, st.federation_identity, st.federation_transport)
+            rotation.run_due(st.session_factory, st.settings, st.federation_transport)
         except Exception:  # noqa: BLE001
             log.error("event=federation_cycle_error")
 
 
 def _scheduled_worker(app_: FastAPI, stop: threading.Event) -> None:
     """Sends scheduled mail that has come due. One failing cycle never stops it."""
+    from app.routes import chats as chats_routes
     from app.services import scheduled
     st = app_.state
     while not stop.wait(st.settings.scheduled_interval_seconds):
         try:
             scheduled.run_due(st.session_factory, st.settings)
+            scheduled.run_due_chat(st.session_factory, st.settings, notify=lambda ids: chats_routes.wake_users(app_, ids))
         except Exception:  # noqa: BLE001
             log.error("event=scheduled_cycle_error")
 

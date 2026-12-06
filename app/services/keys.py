@@ -82,6 +82,8 @@ def set_active_key(db: Session, settings: Settings, user: User, public_key: str,
         raise InvalidKey("Too many keys on this account")
     db.execute(update(UserKey).where(UserKey.user_id == user.id, UserKey.is_active.is_(True)).values(is_active=False))
     db.flush()
+    if existing is not None and existing.revoked_at is not None:
+        raise InvalidKey("That key was revoked and cannot be used again. Create a new key.")
     if existing is None:
         existing = UserKey(user_id=user.id, public_key_armored=pub, fingerprint=fpr, created_at=now)
         db.add(existing)
@@ -94,7 +96,7 @@ def set_active_key(db: Session, settings: Settings, user: User, public_key: str,
 
 
 def get_backup(db: Session, user_id: uuid.UUID) -> str:
-    key = active_key(db, user_id)
+    key = active_key(db, user_id) or latest_key(db, user_id)      # a revoked key's backup stays available: it still opens old mail
     if key is None or key.encrypted_private_key is None:
         raise NoKey
     return key.encrypted_private_key
@@ -114,3 +116,38 @@ def public_for_username(db: Session, username: str) -> tuple[str, UserKey]:
     if user is None or key is None:
         raise NoKey
     return user.username, key
+
+
+def latest_key(db: Session, user_id: uuid.UUID) -> UserKey | None:
+    return db.scalar(select(UserKey).where(UserKey.user_id == user_id).order_by(UserKey.created_at.desc()).limit(1))
+
+
+def revoke_active(db: Session, user: User, certificate: str, now: datetime | None = None) -> UserKey:
+    """Owner revokes the active key. The server cannot check OpenPGP signatures; every client verifies the certificate against the key
+    it has pinned, so a false or broken certificate cannot make anyone believe a revocation that the key's owner did not sign."""
+    now = now or utcnow()
+    cert = _armored(certificate, PUB_BEGIN, PUB_END, MAX_PUBLIC, "Revocation certificate")
+    if PRIV_BEGIN in cert:
+        raise InvalidKey("The revocation certificate contains a private key")
+    key = active_key(db, user.id)
+    if key is None:
+        raise NoKey
+    key.is_active, key.revoked_at, key.revocation_certificate = False, now, cert
+    db.commit()
+    return key
+
+
+def revoked_for_username(db: Session, username: str) -> UserKey | None:
+    """The revoked key of a user who currently has no active key, so lookups can say 'revoked' instead of 'no key'."""
+    user = db.scalar(select(User).where(User.username == policy.normalize_username(username)))
+    if user is None or active_key(db, user.id) is not None:
+        return None
+    key = latest_key(db, user.id)
+    return key if key is not None and key.revoked_at is not None else None
+
+
+def history(db: Session, user_id: uuid.UUID) -> list[dict]:
+    rows = db.scalars(select(UserKey).where(UserKey.user_id == user_id).order_by(UserKey.created_at.desc())).all()
+    return [{"fingerprint": k.fingerprint, "created_at": k.created_at.isoformat() + "Z", "active": k.is_active,
+             "revoked_at": k.revoked_at.isoformat() + "Z" if k.revoked_at else None, "has_server_backup": k.encrypted_private_key is not None}
+            for k in rows]

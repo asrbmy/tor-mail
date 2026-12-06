@@ -63,6 +63,24 @@ async def _signed_post(request: Request, handle) -> Response:
     return Response(content=data, status_code=status, media_type="application/json", headers=headers)
 
 
+@router.post("/rotation")
+async def rotation(request: Request) -> Response:
+    """A peer announces its new key. Not signed like other requests (see federation/rotation.py): the statement authenticates itself
+    against the key we have pinned."""
+    from app.federation import rotation as rot
+    st = request.app.state
+    if not st.settings.federation_enabled or st.federation_identity is None:
+        return _err(404, "not_found")
+    body = await request.body()
+
+    def work() -> bool:
+        with st.session_factory() as db:
+            return rot.receive(db, st.settings, body)
+
+    ok = await anyio.to_thread.run_sync(work)
+    return JSONResponse({"result": "accepted"} if ok else {"error": "refused"}, status_code=200 if ok else 422)
+
+
 @router.post("/deliver")
 async def deliver(request: Request) -> Response:
     return await _signed_post(request, lambda db, settings, sender, body: inbound.receive(db, settings, sender, inbound.Delivery.model_validate_json(body)))

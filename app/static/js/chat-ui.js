@@ -23,8 +23,9 @@
       var d = new Date(ts), now = new Date(), y = new Date(now.getTime() - 86400000);
       return sameDay(d, now) ? 'Today' : sameDay(d, y) ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
     }
-    function avatar(node, name) {
+    function avatar(node, name, url) {
       var hue = 0, i;
+      if (url) { node.textContent = ''; var im = document.createElement('img'); im.src = url; im.alt = ''; im.className = 'avatar-img'; node.appendChild(im); node.style.backgroundColor = ''; return; }
       for (i = 0; i < name.length; i++) { hue = (hue * 31 + name.charCodeAt(i)) % 360; }
       node.textContent = (name.charAt(0) || '?').toUpperCase();
       node.style.backgroundColor = 'hsl(' + hue + ' 45% 36%)';       // CSSOM styling is allowed under the strict CSP
@@ -59,6 +60,26 @@
     }
 
     // ---- chat list + conversation -------------------------------------------------------------------------
+    // ---- chat folders: one encrypted document (see mail.js loadDoc/changeDoc); the service cannot read folder names or which chat is in which
+    var folderDoc = { list: [], assign: {}, loaded: false };
+    var FOLDER_NAME_MAX = 30, FOLDER_MAX = 30;
+    async function loadFolders(force) {
+      if (!M.state.unlocked.length || (folderDoc.loaded && !force)) { return; }
+      try {
+        var d = await M.loadDoc('chatfolders');
+        folderDoc = { list: (d.data && d.data.list) || [], assign: (d.data && d.data.assign) || {}, loaded: true };
+      } catch (e) { /* folders are optional; the chat list still works */ }
+    }
+    async function changeFolders(mutate) {
+      var r = await M.changeDoc('chatfolders', function (data) {
+        var cur = { list: (data && data.list) || [], assign: (data && data.assign) || {} };
+        mutate(cur);
+        if (cur.list.length > FOLDER_MAX) { throw new Error('You can have at most ' + FOLDER_MAX + ' folders.'); }
+        return cur;
+      });
+      folderDoc = { list: r.data.list, assign: r.data.assign, loaded: true };
+    }
+
     async function viewChats(args) {
       var id = args[0] || null;
       var node = clone('v-chats');
@@ -67,6 +88,22 @@
       h.mountUnlock(role(node, 'unlock'));
       if (!T.list().length) { try { await T.refreshAll(); } catch (e) { if (e && e.status === 401) { throw e; } } }
 
+      var folderPick = '', folderWrap = role(node, 'folderwrap'), folderSel = role(node, 'folderfilter'), folderDel = role(node, 'delfolder');
+      function syncFolderUi() {
+        folderWrap.hidden = !folderDoc.list.length;
+        if (folderPick && !folderDoc.list.some(function (f) { return f.id === folderPick; })) { folderPick = ''; }
+        clear(folderSel); var all = el('option', '', 'All folders'); all.value = ''; folderSel.appendChild(all);
+        folderDoc.list.forEach(function (f) { var o = el('option', '', f.name); o.value = f.id; folderSel.appendChild(o); });
+        folderSel.value = folderPick; folderDel.hidden = !folderPick;
+      }
+      folderSel.addEventListener('change', function () { folderPick = folderSel.value; folderDel.hidden = !folderPick; renderList(); });
+      folderDel.addEventListener('click', function () {
+        var f = folderDoc.list.filter(function (x) { return x.id === folderPick; })[0];
+        if (!f || !window.confirm('Delete the folder "' + f.name + '"? Its chats are kept.')) { return; }
+        changeFolders(function (d) { d.list = d.list.filter(function (x) { return x.id !== f.id; }); Object.keys(d.assign).forEach(function (k) { if (d.assign[k] === f.id) { delete d.assign[k]; } }); })
+          .then(function () { folderPick = ''; syncFolderUi(); renderList(); say('Folder deleted.'); }).catch(function (e) { say(e.message); });
+      });
+      loadFolders().then(function () { syncFolderUi(); renderList(); });
       var filter = 'all', query = '', searchBox = role(node, 'search'), recent = role(node, 'recent'), recentLabel = role(node, 'recentlabel');
       Array.prototype.forEach.call(node.querySelectorAll('[data-filter]'), function (b) {
         b.addEventListener('click', function () {
@@ -85,6 +122,7 @@
           if (filter === 'archived') { if (!arch) { return false; } }
           else if (arch && !query) { return false; }             // archived chats stay out of the main list unless you search or open Archived
           else if (filter !== 'all' && c.kind !== filter) { return false; }
+          if (folderPick && folderDoc.assign[c.id] !== folderPick) { return false; }
           return !query || (T.title(c) + ' ' + T.preview(c)).toLowerCase().indexOf(query) !== -1;
         });
         items.sort(function (x, y) { return (T.flag(y.id, 'pinned') ? 1 : 0) - (T.flag(x.id, 'pinned') ? 1 : 0); });   // stable: pinned first, then newest
@@ -101,7 +139,7 @@
           a.href = '/chats/' + c.id;
           if (c.id === id) { a.setAttribute('aria-current', 'page'); }
           role(li, 'name').textContent = name;
-          avatar(role(li, 'avatar'), c.kind === 'group' ? name : name);
+          avatar(role(li, 'avatar'), name, c.kind === 'group' ? T.avatarUrl(c) : null);
           var t = c.last_message ? c.last_message.created_at : c.updated_at;
           role(li, 'time').textContent = short(t);
           role(li, 'preview').textContent = T.preview(c);
@@ -120,9 +158,33 @@
       }
       renderList();
 
+      var lastInviteCheck = Date.now();
+      var inviteBox = role(node, 'invitebox'), inviteUl = role(node, 'invitelist'), onlyBox = role(node, 'invitesonly');
+      function renderInvites() {
+        T.listInvites().then(function (r) {
+          onlyBox.checked = !!r.invites_only;
+          clear(inviteUl); inviteBox.hidden = !r.items.length;
+          r.items.forEach(function (it) {
+            var li = document.createElement('li');
+            li.appendChild(document.createTextNode(it.inviter + ' invited you to a group. '));
+            [['Join', 'accept'], ['Decline', 'decline']].forEach(function (d) {
+              var b = document.createElement('button'); b.type = 'button'; b.className = d[1] === 'accept' ? 'small' : 'secondary small'; b.textContent = d[0]; b.setAttribute('data-invite-' + d[1], it.id);
+              b.addEventListener('click', function () {
+                (d[1] === 'accept' ? T.acceptInvite(it.id) : T.declineInvite(it.id)).then(function () { say(d[1] === 'accept' ? 'Joined.' : 'Declined.'); renderInvites(); renderList(); }).catch(function (e) { fail(e); renderInvites(); });
+              });
+              li.appendChild(b);
+            });
+            inviteUl.appendChild(li);
+          });
+        }).catch(function () { /* invitations are optional here */ });
+      }
+      onlyBox.addEventListener('change', function () { T.setInvitesOnly(onlyBox.checked).then(function () { say(onlyBox.checked ? 'People can only add you to groups by invitation.' : 'People can add you to groups directly.'); }).catch(function (e) { onlyBox.checked = !onlyBox.checked; fail(e); }); });
+      renderInvites();
+
       var off = T.onChange(function (type, cid) {
         if (type === 'gone' && cid === id) { h.navigate('/chats'); return; }
         if (type === 'chats' || type === 'gone') { renderList(); }
+        if (type === 'chats' && Date.now() - lastInviteCheck > 10000) { lastInviteCheck = Date.now(); renderInvites(); }
         if (thread && (type === 'chats' || (type === 'chat' && cid === id))) { thread.update(); }
       });
 
@@ -161,7 +223,7 @@
         if (c.ttl_seconds) { sub += ' · Messages disappear after ' + T.ttlLabel(c.ttl_seconds); }
         role(node, 'title').textContent = name;
         role(node, 'sub').textContent = sub;
-        avatar(role(node, 'avatar'), name);
+        avatar(role(node, 'avatar'), name, c.kind === 'group' ? T.avatarUrl(c) : null);
         document.title = name + ' - Tor-Mail';
         var rw = role(node, 'rosterwarn'), odd = T.unexpectedMembers(c);
         rw.hidden = !odd.length;
@@ -330,12 +392,32 @@
           state.picker = null;
           withKeyConfirm(role(node, 'keynote'), function (accept) { return T.react(id, b.id, mineR === e ? null : e, { acceptKeyChange: accept }); }).catch(fail);
         }
+        else if (act === 'forward') { openForward(b); }
         else if (act === 'edit') { state.editing = b; state.reply = null; ta.value = b.text; renderBars(); ta.focus(); }
         else if (act === 'delete') {
           if (state.confirm !== b.key) { state.confirm = b.key; renderLog(); clearTimeout(timers.confirm); timers.confirm = setTimeout(function () { state.confirm = null; renderLog(); }, 5000); return; }
           state.confirm = null;
           T.removeMessage(id, b.seq).then(function () { say('Message deleted for everyone.'); renderLog(); }).catch(fail);
         }
+      });
+
+      // -- forwarding: sends the message TEXT to another chat as a new message from you. It says who wrote it, but the receiver cannot verify that
+      // the original author really wrote it (only you signed it). Attachments are not forwarded.
+      var fwdBar = role(node, 'forwardbar'), fwdTo = role(node, 'fwdto'), fwdMsg = null;
+      function openForward(b) {
+        if (!b.text) { say('Only messages with text can be forwarded.'); return; }
+        fwdMsg = b; clear(fwdTo);
+        T.list().forEach(function (c) { var o = el('option', '', T.title(c) + (c.id === id ? ' (this chat)' : '')); o.value = c.id; fwdTo.appendChild(o); });
+        role(node, 'fwdtext').textContent = 'Forward this message' + (b.files && b.files.length ? ' (text only, attachments are not forwarded)' : '') + ' to: ';
+        fwdBar.hidden = false; fwdTo.focus();
+      }
+      role(node, 'fwdcancel').addEventListener('click', function () { fwdBar.hidden = true; fwdMsg = null; });
+      fwdBar.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        if (!fwdMsg) { return; }
+        var target = fwdTo.value, b = fwdMsg, text = ('Forwarded from ' + (b.from || 'someone') + ':\n' + b.text).slice(0, T.LIMITS.text);
+        T.sendText(target, text, {}).then(function () { fwdBar.hidden = true; fwdMsg = null; say('Forwarded.'); })
+          .catch(function (e) { say(e && e.name === 'KeyChangedError' ? 'A key changed in that chat. Open it and review the change before forwarding.' : (e && e.message) || 'Could not forward.'); });
       });
 
       function renderBars() {
@@ -379,6 +461,38 @@
       ta.addEventListener('input', function () { ta.rows = Math.min(6, Math.max(1, ta.value.split('\n').length)); });
       ta.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !coarse()) { ev.preventDefault(); form.requestSubmit(); }
+      });
+
+      // -- scheduled messages
+      var schedBar = role(node, 'schedbar'), schedList = role(node, 'schedlist'), schedAt = role(node, 'schedat');
+      function renderSched() {
+        T.listScheduled(id).then(function (items) {
+          clear(schedList); schedList.hidden = !items.length;
+          items.forEach(function (it) {
+            var li = document.createElement('li');
+            var label = new Date(it.deliverAt).toLocaleString() + ' \u2014 ' + (it.text === null ? '(cannot be shown)' : it.text.slice(0, 80));
+            if (it.state === 'failed') { label += ' \u2014 not sent: ' + (it.error || 'failed'); } else if (it.state === 'sent') { label += ' \u2014 sent'; }
+            li.appendChild(document.createTextNode(label + ' '));
+            if (it.state === 'pending' || it.state === 'failed') {
+              var b = document.createElement('button'); b.type = 'button'; b.className = 'linklike'; b.textContent = 'Cancel'; b.setAttribute('data-sched-cancel', it.id);
+              b.addEventListener('click', function () { T.cancelScheduled(id, it.id).then(renderSched).catch(fail); });
+              li.appendChild(b);
+            }
+            schedList.appendChild(li);
+          });
+        }).catch(function () { /* the list is a convenience; sending still works */ });
+      }
+      role(node, 'schedopen').addEventListener('click', function () { schedBar.hidden = !schedBar.hidden; if (!schedBar.hidden) { schedAt.focus(); renderSched(); } });
+      role(node, 'schedclose').addEventListener('click', function () { schedBar.hidden = true; });
+      role(node, 'schedgo').addEventListener('click', function () {
+        if (state.busy) { return; }
+        var when = schedAt.value ? new Date(schedAt.value) : null, text = ta.value;
+        if (!when || isNaN(when.getTime())) { say('Pick a date and time.'); return; }
+        state.busy = true; say('Encrypting...');
+        withKeyConfirm(role(node, 'keynote'), function (accept) {
+          return T.scheduleText(id, text, when, { files: state.files.slice(), ttl: Number(timerSel.value) || null, acceptKeyChange: accept });
+        }).then(function () { ta.value = ''; ta.rows = 1; timerSel.value = '0'; schedAt.value = ''; say('Scheduled.'); renderSched(); })
+          .catch(fail).then(function () { state.busy = false; });
       });
 
       form.addEventListener('submit', function (ev) {
@@ -452,6 +566,45 @@
           }
           ul.appendChild(li);
         });
+        var gd = role(p, 'groupdesc'), desc = isGroup ? T.description(c) : '';
+        gd.hidden = !desc; gd.textContent = desc;
+        var df = role(p, 'detailsform'); df.hidden = !(isGroup && admin);
+        $('textarea', df).value = desc;
+        df.addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var file = role(df, 'grouppic').files[0], drop = role(df, 'removepic').checked, text = $('textarea', df).value;
+          var change = { description: text };
+          var prep = drop ? Promise.resolve('') : (file ? T.pictureFromFile(file) : Promise.resolve(undefined));
+          prep.then(function (pic) {
+            if (pic !== undefined) { change.avatar = pic; }
+            return withKeyConfirm(role(node, 'keynote'), function (accept) { return T.updateDetails(id, change, { acceptKeyChange: accept }); });
+          }).then(function () { remember(); say('Group details saved.'); update(); renderInfo(); }).catch(fail);
+        });
+        var pw = role(p, 'policywrap'), pol = role(p, 'policy'); pw.hidden = !(isGroup && admin);
+        pol.value = c.send_policy || 'all';
+        pol.addEventListener('change', function () { T.setSendPolicy(id, pol.value).then(function () { say(pol.value === 'admins' ? 'Only admins can write now.' : 'Everyone can write.'); update(); }).catch(fail); });
+        var inv = role(p, 'inviteform'); inv.hidden = !(isGroup && admin);
+        if (isGroup && admin) {
+          var open = role(inv, 'openinvites');
+          var paintInvites = function () {
+            T.chatInvites(id).then(function (r) {
+              clear(open);
+              r.items.forEach(function (it) {
+                var li = document.createElement('li');
+                li.appendChild(document.createTextNode(it.invitee + (it.current ? ' (waiting) ' : ' (out of date, invite again) ')));
+                var b = document.createElement('button'); b.type = 'button'; b.className = 'linklike'; b.textContent = 'Cancel'; b.setAttribute('data-cancel-invite', it.id);
+                b.addEventListener('click', function () { T.cancelInvite(id, it.id).then(paintInvites).catch(fail); });
+                li.appendChild(b); open.appendChild(li);
+              });
+            }).catch(function () { /* optional */ });
+          };
+          paintInvites();
+          inv.addEventListener('submit', function (ev) {
+            ev.preventDefault(); var inp = $('input', inv);
+            withKeyConfirm(role(node, 'keynote'), function (accept) { return T.inviteMember(id, inp.value, { acceptKeyChange: accept }); })
+              .then(function () { inp.value = ''; say('Invitation sent.'); paintInvites(); }).catch(fail);
+          });
+        }
         var rf = role(p, 'renameform'); rf.hidden = !(isGroup && admin);
         var rt = $('input', rf); rt.value = T.title(c);
         rf.addEventListener('submit', function (ev) {
@@ -474,6 +627,27 @@
           function paint() { var on = T.flag(id, d[1]); btn.setAttribute('aria-pressed', String(on)); btn.textContent = on ? d[3] : d[2]; }
           paint();
           btn.addEventListener('click', function () { T.setFlag(id, d[1], !T.flag(id, d[1])); paint(); say(btn.textContent === d[3] ? 'Chat ' + d[1] + '.' : 'Chat no longer ' + d[1] + '.'); });
+        });
+        var ff = role(p, 'folderform'), fsel = role(p, 'foldersel'), fnew = role(p, 'newfolder');
+        function paintFolders() {
+          clear(fsel); var none = el('option', '', 'No folder'); none.value = ''; fsel.appendChild(none);
+          folderDoc.list.forEach(function (f) { var o = el('option', '', f.name); o.value = f.id; fsel.appendChild(o); });
+          fsel.value = folderDoc.assign[id] || '';
+        }
+        ff.hidden = !M.state.unlocked.length;
+        loadFolders().then(paintFolders);
+        ff.addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var name = fnew.value.replace(/\s+/g, ' ').trim(), pick = fsel.value;
+          if (name.length > FOLDER_NAME_MAX) { say('Folder names are at most ' + FOLDER_NAME_MAX + ' characters.'); return; }
+          changeFolders(function (d) {
+            if (name) {
+              var have = d.list.filter(function (f) { return f.name.toLowerCase() === name.toLowerCase(); })[0];
+              if (!have) { have = { id: T.newId ? T.newId() : String(Date.now()) + Math.random().toString(16).slice(2, 8), name: name }; d.list.push(have); }
+              pick = have.id;
+            }
+            if (pick) { d.assign[id] = pick; } else { delete d.assign[id]; }
+          }).then(function () { fnew.value = ''; paintFolders(); say(pick || name ? 'Saved. The chat is in that folder.' : 'Chat removed from its folder.'); }).catch(function (e) { say(e.message); });
         });
         var hide = role(p, 'hide'), leave = role(p, 'leave');
         hide.hidden = isGroup; leave.hidden = !isGroup;

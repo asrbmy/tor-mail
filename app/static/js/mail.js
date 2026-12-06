@@ -7,8 +7,8 @@
   'use strict';
   var C = root.TorMailCrypto;
 
-  function ApiError(status, detail, retryAfter) {
-    this.name = 'ApiError'; this.status = status; this.detail = detail; this.retryAfter = retryAfter || null;
+  function ApiError(status, detail, retryAfter, data) {
+    this.name = 'ApiError'; this.status = status; this.detail = detail; this.retryAfter = retryAfter || null; this.data = data || null;
     this.message = detail;
   }
   ApiError.prototype = Object.create(Error.prototype);
@@ -38,7 +38,7 @@
     if (!res.ok) {
       var d = data && data.detail;
       throw new ApiError(res.status, typeof d === 'string' ? d : (Array.isArray(d) && d[0] ? d[0].msg : 'Request failed'),
-        res.headers.get('Retry-After'));
+        res.headers.get('Retry-After'), data);
     }
     return data;
   }
@@ -127,7 +127,9 @@
   // opts.readOnly: never touch the pins (used when reading mail).
   async function fetchVerifiedKey(username, opts) {
     opts = opts || {};
-    var rec = await request('GET', '/api/users/' + encodeURIComponent(username) + '/key');
+    var rec;
+    try { rec = await request('GET', '/api/users/' + encodeURIComponent(username) + '/key'); }
+    catch (e) { if (e && e.status === 410 && e.data && e.data.revoked) { throw await revokedError(username, e.data); } throw e; }
     var key = await C.readPublicKey(rec.public_key);
     var actual = C.fingerprintOf(key);
     if (actual !== rec.fingerprint) { throw new Error('The server returned a key whose fingerprint does not match for ' + username); }
@@ -140,6 +142,40 @@
     if (!pinned || changed) { c[username] = { fingerprint: actual, verified: false }; saveContacts(c); }
     return { armored: rec.public_key, fingerprint: actual, changed: false, verified: !!(c[username] && c[username].verified) };
   }
+
+  // The server says this person revoked their key. We check the proof against the key we pinned earlier, so the server cannot make us
+  // distrust someone with a made-up revocation, and we say plainly how sure we are.
+  async function revokedError(username, data) {
+    var pinned = contacts()[username], proof = null;
+    if (pinned && data.revocation_certificate) { proof = await C.checkRevocation(data.revocation_certificate, pinned.fingerprint); }
+    var how = !pinned ? ' (you have no saved key for them, so this could not be checked)'
+      : proof && proof.valid ? ' (the revocation matches the key you saved, so it is genuine)'
+      : ' WARNING: the proof does not match the key you saved. Do not trust this; ask them another way.';
+    var e = new Error(username + ' revoked their key and cannot receive new messages until they create a new one' + how + '.');
+    e.name = 'RevokedKeyError'; e.username = username; e.verified = !!(proof && proof.valid);
+    return e;
+  }
+
+  // ---- key revocation and history ------------------------------------------------------------------------
+  function currentSigner(mine) {
+    return state.unlocked.filter(function (k) { return C.fingerprintOf(k) === mine.fingerprint; })[0] || null;
+  }
+  // The certificate can be made now and kept safe: if the key is ever lost, publishing it still stops new mail to that key.
+  async function makeRevocationCertificate(reason, text) {
+    var mine = await getMyKey();
+    if (!mine) { throw new Error('You have no key to revoke.'); }
+    var signer = currentSigner(mine);
+    if (!signer) { throw new Error('Unlock your current key first.'); }
+    return { fingerprint: mine.fingerprint, certificate: await C.makeRevocation(signer, reason, text) };
+  }
+  async function publishRevocation(certificate) {
+    var mine = await getMyKey();
+    if (!mine) { throw new Error('You have no active key to revoke.'); }
+    var check = await C.checkRevocation(certificate, mine.fingerprint);
+    if (!check.valid) { throw new Error('That is not a revocation certificate for your current key (' + C.formatFingerprint(mine.fingerprint) + '). Nothing was sent.'); }
+    return request('POST', '/api/keys/me/revoke', { revocation_certificate: certificate });
+  }
+  function keyHistory() { return request('GET', '/api/keys/me/history'); }
 
   // This server's own onion address, or null when federation is off. Used to write the sender as name@server.onion in mail to other servers.
   async function serverOnion() {
@@ -373,6 +409,7 @@
     getMyKey: getMyKey, putMyKey: putMyKey, deleteServerBackup: deleteServerBackup, fetchServerBackup: fetchServerBackup,
     fetchVerifiedKey: fetchVerifiedKey, contacts: contacts, markVerified: markVerified,
     conversation: conversation, loadDoc: loadDoc, changeDoc: changeDoc,
+    makeRevocationCertificate: makeRevocationCertificate, publishRevocation: publishRevocation, keyHistory: keyHistory,
     listScheduled: function () { return request('GET', '/api/scheduled'); },
     cancelScheduled: function (id) { return request('DELETE', '/api/scheduled/' + id); },
     saveDraft: saveDraft, openDraft: openDraft,

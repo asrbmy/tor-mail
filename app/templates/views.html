@@ -166,6 +166,24 @@
     The server still sees who you write to, when, and the size.</p>
 </section></template>
 
+<template id="v-search"><section>
+  <h1 tabindex="-1">Search</h1>
+  <p class="hint">Searches in this browser only: your newest 100 messages in Inbox, Sent, Archive and Spam, and the latest messages of your 40 most recent chats. Everything is decrypted here; the words you type never go to the server. Older messages are not searched. Unlock your key first.</p>
+  <div data-role="unlock"></div>
+  <form data-role="form" class="stack" role="search">
+    <label for="gs-q">Search for</label>
+    <input id="gs-q" data-role="q" type="search" maxlength="100" autocomplete="off" required minlength="2">
+    <p class="row"><label class="check"><input type="checkbox" data-role="inmail" checked> Mail</label>
+      <label class="check"><input type="checkbox" data-role="inchat" checked> Chats</label></p>
+    <button type="submit" data-role="go">Search</button> <button type="button" class="secondary" data-role="stop" hidden>Stop</button>
+  </form>
+  <p data-role="progress" aria-live="polite"></p>
+  <h2 data-role="mailhead" hidden>Mail</h2>
+  <ul class="msglist" data-role="mailhits"></ul>
+  <h2 data-role="chathead" hidden>Chats</h2>
+  <ul class="msglist" data-role="chathits"></ul>
+</section></template>
+
 <template id="v-scheduled"><section>
   <h1 tabindex="-1">Scheduled</h1>
   <p class="hint">These messages are already encrypted in your browser. The server holds them until the chosen time and then sends them like any other message. It can see the recipients and the time, not the contents. Unlock your key to see subjects.</p>
@@ -371,6 +389,34 @@
       <p class="hint">Keep the backup file somewhere safe. It is useless without your passphrase, but anyone who gets it can try to guess the passphrase offline.</p>
     </section>
 
+    <section id="s-revoke" aria-labelledby="h-revoke" hidden>
+      <h2 id="h-revoke">Revoke this key</h2>
+      <p id="key-age" class="hint" hidden></p>
+      <p>Revoking says "stop using this key". People who try to write to you are told it was revoked, and nobody can send you new messages until you create a new key.
+         Mail you already have stays readable with your saved backup. Revocation cannot be undone.</p>
+      <p class="hint">Make a revocation certificate <strong>now</strong> and keep it apart from your key backup. If you ever lose your key, publishing the certificate is how you stop new mail from going to a key you can no longer use.</p>
+      <form id="f-revcert">
+        <label for="rev-reason">Reason</label>
+        <select id="rev-reason"><option value="compromised">The key may have been stolen or exposed</option><option value="superseded">I replaced it with a newer key</option><option value="retired">I no longer use this key</option></select>
+        <p><button type="submit" class="secondary">Download a revocation certificate (does not revoke)</button></p>
+      </form>
+      <form id="f-revoke">
+        <label for="rev-confirm">To revoke this key now, type REVOKE</label>
+        <input id="rev-confirm" autocomplete="off" maxlength="10">
+        <button type="submit" class="danger">Revoke this key now</button>
+      </form>
+      <form id="f-revpublish">
+        <label for="rev-file">Lost your key? Publish a saved revocation certificate</label>
+        <input id="rev-file" type="file" accept=".asc,.txt" required>
+        <button type="submit" class="secondary">Check and publish</button>
+      </form>
+    </section>
+
+    <section id="s-history" aria-labelledby="h-history" hidden>
+      <h2 id="h-history">Key history</h2>
+      <ul id="key-history"></ul>
+    </section>
+
     <section id="s-import" aria-labelledby="h-import" hidden>
       <h2 id="h-import">Import a backup</h2>
       <form id="f-import">
@@ -481,6 +527,16 @@
     <div data-role="unlock"></div>
     <div class="chat-search"><label for="chat-search" class="visually-hidden">Search your chats</label>
       <input id="chat-search" type="search" placeholder="Search chats" autocomplete="off" data-role="search"></div>
+    <section class="invitebox" data-role="invitebox" hidden aria-label="Group invitations">
+      <h2>Invitations</h2>
+      <ul data-role="invitelist"></ul>
+    </section>
+    <p class="hint"><label><input type="checkbox" data-role="invitesonly"> Only let people add me to groups by invitation</label></p>
+    <p class="folderfilter" data-role="folderwrap" hidden>
+      <label for="chat-folder" class="visually-hidden">Folder</label>
+      <select id="chat-folder" data-role="folderfilter"><option value="">All folders</option></select>
+      <button type="button" class="secondary small" data-role="delfolder" hidden>Delete folder</button>
+    </p>
     <div class="seg" role="group" aria-label="Show">
       <button type="button" data-filter="all" aria-pressed="true">All</button>
       <button type="button" data-filter="direct" aria-pressed="false">Direct</button>
@@ -536,13 +592,29 @@
     <div role="log" aria-live="polite" aria-label="Messages"><ol class="log" data-role="log"></ol></div>
     <p class="hint thread-empty" data-role="empty" hidden>No messages yet. Say hello.</p>
   </div>
+  <form class="forwardbar" data-role="forwardbar" hidden>
+    <span data-role="fwdtext"></span>
+    <label for="fwd-to" class="visually-hidden">Forward to</label>
+    <select id="fwd-to" data-role="fwdto"></select>
+    <button type="submit" class="small">Forward</button>
+    <button type="button" class="linklike" data-role="fwdcancel">Cancel</button>
+  </form>
   <form class="composer" data-role="composer" novalidate>
     <div class="replybar" data-role="replybar" hidden><span data-role="replytext"></span><button type="button" class="linklike" data-role="replycancel">Cancel</button></div>
     <ul class="attachbar" data-role="attachbar" hidden></ul>
     <p class="hint" data-role="attachnote" hidden></p>
+    <div class="schedbar" data-role="schedbar" hidden>
+      <label for="chat-sched">Send at</label>
+      <input type="datetime-local" id="chat-sched" data-role="schedat">
+      <button type="button" class="small" data-role="schedgo">Schedule</button>
+      <button type="button" class="linklike" data-role="schedclose">Close</button>
+      <p class="hint">Encrypted now for the people in this chat now. Text only. If the people in the chat change before then, it is not sent.</p>
+    </div>
+    <ul class="schedlist" data-role="schedlist" hidden aria-label="Scheduled messages"></ul>
     <div class="composer-row">
       <button type="button" class="secondary icon" data-role="attach" aria-label="Attach files"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></button>
       <input type="file" multiple data-role="file" class="visually-hidden" tabindex="-1" aria-hidden="true">
+      <button type="button" class="secondary icon" data-role="schedopen" aria-label="Schedule a message" title="Schedule a message">&#9719;</button>
       <label for="chat-text" class="visually-hidden">Message</label>
       <label for="chat-timer" class="visually-hidden">Timer for this message</label>
       <select id="chat-timer" class="timer-select" data-role="msgtimer" title="Timer for this message"></select>
@@ -565,6 +637,7 @@
     <div class="bubble-actions">
       <button type="button" class="linklike" data-act="reply">Reply</button>
       <button type="button" class="linklike" data-act="react" aria-expanded="false">React</button>
+      <button type="button" class="linklike" data-act="forward">Forward</button>
       <button type="button" class="linklike" data-act="edit" hidden>Edit</button>
       <button type="button" class="linklike" data-act="delete" hidden>Delete</button>
     </div>
@@ -572,6 +645,27 @@
 </li></template>
 
 <template id="t-info"><div>
+  <p class="groupdesc" data-role="groupdesc" hidden></p>
+  <form data-role="detailsform" hidden novalidate>
+    <label for="group-desc">Description</label>
+    <textarea id="group-desc" rows="3" maxlength="500"></textarea>
+    <label for="group-pic">Picture</label>
+    <input id="group-pic" type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-role="grouppic">
+    <label><input type="checkbox" data-role="removepic"> Remove the picture</label>
+    <button type="submit">Save details</button>
+    <p class="hint">The description and picture are encrypted for the members. The picture is shrunk to 96 pixels and re-saved, which removes any hidden data.</p>
+  </form>
+  <p data-role="policywrap" hidden>
+    <label for="group-policy">Who can write</label>
+    <select id="group-policy" data-role="policy"><option value="all">Everyone</option><option value="admins">Only admins</option></select>
+  </p>
+  <form data-role="inviteform" hidden novalidate>
+    <label for="invite-name">Invite someone</label>
+    <input id="invite-name" type="text" autocomplete="off" maxlength="140">
+    <button type="submit">Invite</button>
+    <p class="hint">They choose whether to join. The invitation lapses after 7 days, or if anyone joins or leaves first.</p>
+    <ul data-role="openinvites"></ul>
+  </form>
   <form data-role="renameform" hidden novalidate>
     <label for="rename-title">Group name</label>
     <input id="rename-title" type="text" autocomplete="off" maxlength="80" required>
@@ -598,6 +692,13 @@
     <button type="button" class="secondary small" data-role="mute" aria-pressed="false">Mute</button>
     <button type="button" class="secondary small" data-role="archivechat" aria-pressed="false">Archive</button>
   </p>
+  <form data-role="folderform" class="stack" hidden>
+    <label for="info-folder">Folder (encrypted: the service cannot see your folders)</label>
+    <select id="info-folder" data-role="foldersel"><option value="">No folder</option></select>
+    <label for="info-newfolder">Or make a new folder for this chat</label>
+    <input id="info-newfolder" data-role="newfolder" maxlength="30" autocomplete="off" placeholder="Folder name">
+    <button type="submit" class="secondary small">Save folder</button>
+  </form>
   <button type="button" class="secondary" data-role="hide" hidden>Clear and hide this chat for me</button>
   <button type="button" class="danger" data-role="leave" hidden>Leave group</button>
 </div></template>

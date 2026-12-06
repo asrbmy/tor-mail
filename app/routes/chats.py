@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -12,9 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.deps import AuthContext, authenticate, current_auth, get_db, require_csrf
-from app.models import ChatMember, utcnow
+from app.models import ChatInvite, ChatMember, utcnow
 from app.routes.auth import Strict
 from app.services import chat as svc
+from app.services import scheduled
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
 MAX_WAITERS_PER_USER = 4
@@ -56,6 +57,20 @@ class AddMembersIn(Strict):
     usernames: list[str] = Field(min_length=1, max_length=100)
     members_version: int = Field(ge=0)
     meta_ciphertext: str = Field(max_length=100_000)
+
+
+class PolicyIn(Strict):
+    send_policy: str = Field(pattern="^(all|admins)$")
+
+
+class InviteIn(Strict):
+    username: str = Field(max_length=140)
+    members_version: int = Field(ge=0)
+    meta_ciphertext: str = Field(max_length=100_000)
+
+
+class InvitesOnlyIn(Strict):
+    invites_only: bool
 
 
 def _fail(e: Exception) -> HTTPException:
@@ -175,6 +190,36 @@ async def updates(request: Request, after: str | None = Query(None, max_length=4
     return {"items": items, "cursor": svc._iso(started)}
 
 
+@router.get("/invites")
+def my_invites(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    return {"items": svc.my_invites(db, auth.user), "invites_only": bool(auth.user.invites_only)}
+
+
+@router.put("/invites-only", status_code=204)
+def set_invites_only(body: InvitesOnlyIn, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> Response:
+    svc.set_invites_only(db, auth.user, body.invites_only)
+    return Response(status_code=204)
+
+
+@router.post("/invites/{invite_id}/accept")
+def accept_invite(invite_id: uuid.UUID, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        chat_id = svc.accept_invite(db, request.app.state.settings, auth.user, invite_id)
+    except svc.ChatError as e:
+        raise _fail(e) from None
+    _notify(request, _member_ids(db, chat_id))
+    return {"chat_id": str(chat_id)}
+
+
+@router.delete("/invites/{invite_id}", status_code=204)
+def decline_invite(invite_id: uuid.UUID, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> Response:
+    try:
+        svc.decline_invite(db, auth.user, invite_id)
+    except svc.ChatError as e:
+        raise _fail(e) from None
+    return Response(status_code=204)
+
+
 @router.get("/{chat_id}")
 def get_chat(chat_id: uuid.UUID, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
     try:
@@ -210,6 +255,41 @@ def send(chat_id: uuid.UUID, body: SendIn, request: Request, auth: AuthContext =
         raise _fail(e) from None
     _notify(request, _member_ids(db, chat_id))
     return item
+
+
+class ScheduleChatIn(Strict):
+    ciphertext: str = Field(max_length=200_000)
+    members_version: int = Field(ge=0)
+    ttl_seconds: int | None = Field(default=None, gt=0)
+    client_id: uuid.UUID
+    deliver_at: datetime
+
+
+@router.post("/{chat_id}/scheduled", status_code=201)
+def schedule_message(chat_id: uuid.UUID, body: ScheduleChatIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    when = body.deliver_at.astimezone(timezone.utc).replace(tzinfo=None) if body.deliver_at.tzinfo is not None else body.deliver_at
+    try:
+        return scheduled.create_chat(db, request.app.state.settings, auth.user, chat_id, body.ciphertext, body.members_version, body.ttl_seconds,
+                                     str(body.client_id), when)
+    except svc.ChatError as e:
+        raise _fail(e) from None
+    except scheduled.ScheduleError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@router.get("/{chat_id}/scheduled")
+def list_scheduled_messages(chat_id: uuid.UUID, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    try:
+        return {"items": scheduled.chat_listing(db, auth.user, chat_id)}
+    except svc.ChatError as e:
+        raise _fail(e) from None
+
+
+@router.delete("/{chat_id}/scheduled/{sched_id}")
+def cancel_scheduled_message(chat_id: uuid.UUID, sched_id: uuid.UUID, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    if not scheduled.cancel_chat(db, auth.user, chat_id, sched_id):
+        raise HTTPException(404, "Nothing to cancel (it may already have been sent).")
+    return {"result": "cancelled"}
 
 
 @router.delete("/{chat_id}/messages/{seq}", status_code=204)
@@ -259,6 +339,45 @@ def add_members(chat_id: uuid.UUID, body: AddMembersIn, request: Request, auth: 
     except svc.ChatError as e:
         raise _fail(e) from None
     _notify(request, _member_ids(db, chat_id))
+    return Response(status_code=204)
+
+
+@router.put("/{chat_id}/policy", status_code=204)
+def change_policy(chat_id: uuid.UUID, body: PolicyIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> Response:
+    try:
+        svc.set_send_policy(db, auth.user, chat_id, body.send_policy)
+    except svc.ChatError as e:
+        raise _fail(e) from None
+    _notify(request, _member_ids(db, chat_id))
+    return Response(status_code=204)
+
+
+@router.post("/{chat_id}/invites", status_code=201)
+def invite_member(chat_id: uuid.UUID, body: InviteIn, request: Request, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        item = svc.invite(db, request.app.state.settings, auth.user, chat_id, body.username, body.members_version, body.meta_ciphertext)
+    except svc.ChatError as e:
+        raise _fail(e) from None
+    inv = db.get(ChatInvite, uuid.UUID(item["id"]))
+    if inv is not None:
+        _notify(request, [inv.invitee_id])          # wakes their chat list, which also re-reads invitations
+    return item
+
+
+@router.get("/{chat_id}/invites")
+def chat_invites(chat_id: uuid.UUID, auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    try:
+        return {"items": svc.chat_invites(db, auth.user, chat_id)}
+    except svc.ChatError as e:
+        raise _fail(e) from None
+
+
+@router.delete("/{chat_id}/invites/{invite_id}", status_code=204)
+def cancel_invite(chat_id: uuid.UUID, invite_id: uuid.UUID, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> Response:
+    try:
+        svc.cancel_invite(db, auth.user, chat_id, invite_id)
+    except svc.ChatError as e:
+        raise _fail(e) from None
     return Response(status_code=204)
 
 

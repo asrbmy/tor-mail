@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import Field
 from sqlalchemy.orm import Session
 
@@ -46,6 +47,26 @@ def set_my_key(body: KeyIn, request: Request, auth: AuthContext = Depends(requir
     return _view(key)
 
 
+class RevokeIn(Strict):
+    revocation_certificate: str = Field(max_length=80_000)
+
+
+@router.post("/keys/me/revoke")
+def revoke_my_key(body: RevokeIn, auth: AuthContext = Depends(require_csrf), db: Session = Depends(get_db)) -> dict:
+    try:
+        key = svc.revoke_active(db, auth.user, body.revocation_certificate)
+    except svc.InvalidKey as e:
+        raise HTTPException(422, str(e)) from None
+    except svc.NoKey:
+        raise HTTPException(404, "You have no active key to revoke") from None
+    return {"revoked": True, "fingerprint": key.fingerprint}
+
+
+@router.get("/keys/me/history")
+def my_key_history(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
+    return {"keys": svc.history(db, auth.user.id)}
+
+
 @router.get("/keys/me/backup")
 def get_backup(auth: AuthContext = Depends(current_auth), db: Session = Depends(get_db)) -> dict:
     try:
@@ -73,6 +94,11 @@ def user_key(username: str, request: Request, auth: AuthContext = Depends(curren
     try:
         name, key = svc.public_for_username(db, username)
     except svc.NoKey:
+        gone = svc.revoked_for_username(db, username)
+        if gone is not None:           # 410: the key existed and its owner revoked it; the proof is included for clients to verify
+            return JSONResponse(status_code=410, content={
+                "detail": "This person revoked their key. They must create a new one before they can receive messages.",
+                "revoked": True, "fingerprint": gone.fingerprint, "revocation_certificate": gone.revocation_certificate})
         raise HTTPException(404, "No key for that user") from None
     return {"username": name, "public_key": key.public_key_armored, "fingerprint": key.fingerprint}
 

@@ -35,7 +35,17 @@ you already trust) may *suggest* servers; it never grants trust.
 A server rotates by publishing a **rotation statement**: the new public key signed by the *old* key, bound to its onion address.
 A peer switches its pin only if the currently pinned key signed it. Otherwise the change is refused and audited. If the old key
 is lost or stolen, there is no automatic path: the peer's operator revokes the server and re-adds it after verifying the new
-fingerprint out of band. (Delivering rotation statements between servers over the wire is *planned*.)
+fingerprint out of band.
+
+**Automatic delivery.** `python -m scripts.federation rotate FILE` makes the new key, keeps the old key file, writes the statement to FILE and
+queues it (`federation_rotations`) for every *trusted* peer. After the restart the server sends it to each peer at `POST /federation/v1/rotation`
+over Tor and retries with back-off (up to `TORMAIL_FEDERATION_MAX_ATTEMPTS`) until the peer answers. This endpoint is the one federation
+request that is not signed with the sender's server key: after a rotation that key is not yet accepted by the peer, and the statement proves
+itself, because only the key the peer has pinned can have signed it. Unknown, pending, revoked, malformed, oversized or wrongly signed statements all
+get the same `422 refused`; the endpoint is rate-limited (120 per hour in total). A retry after a lost answer is answered `accepted` without changing anything, and an old
+statement cannot move a pin that has already moved on. `python -m scripts.federation rotation-status` shows `delivered`, `queued`, `refused` or `dead` per peer.
+Until a peer has accepted, it refuses our other requests (they carry the new signature) and our queued messages wait and retry. Handing the file to an operator
+and using `accept` still works. Lost or stolen old key: still no automatic path (revoke and re-add after checking the fingerprint another way).
 
 ## 6. Request authentication (implemented: `signing.py`)
 Every server-to-server request carries `X-TM-Server`, `X-TM-Time`, `X-TM-Request-Id`, `X-TM-Signature`. The signature covers

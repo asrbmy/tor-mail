@@ -16,7 +16,8 @@ from app.models.base import Base, utcnow
 
 class Chat(Base):
     __tablename__ = "chats"
-    __table_args__ = (CheckConstraint("kind in ('direct','group')", name="kind_valid"),)
+    __table_args__ = (CheckConstraint("kind in ('direct','group')", name="kind_valid"),
+                      CheckConstraint("send_policy in ('all','admins')", name="send_policy_valid"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     kind: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -27,7 +28,23 @@ class Chat(Base):
     members_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # bumps on every membership change
     rev: Mapped[int] = mapped_column(Integer, default=0, nullable=False)              # bumps on any change (sync hint)
     last_seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    meta_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # group title, encrypted to members
+    meta_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # group title, description and avatar, encrypted to members
+    send_policy: Mapped[str] = mapped_column(String(8), default="all", nullable=False, server_default="all")   # all | admins (who may post)
+
+
+class ChatInvite(Base):
+    """A pending invitation to a group. `meta_ciphertext` is the group's encrypted details, already encrypted by the inviting
+    admin to the members at that time plus the invitee; it only replaces the chat's when the invitee accepts and nothing changed."""
+    __tablename__ = "chat_invites"
+    __table_args__ = (UniqueConstraint("chat_id", "invitee_id", name="uq_chat_invites_pair"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    chat_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True)
+    invitee_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    inviter_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    members_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    meta_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class ChatMember(Base):

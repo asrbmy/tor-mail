@@ -166,6 +166,7 @@
     { re: /^\/keys$/, view: viewKeys, auth: true },
     { re: /^\/contacts$/, view: viewContacts, auth: true },
     { re: /^\/scheduled$/, view: viewScheduled, auth: true },
+    { re: /^\/search$/, view: viewSearch, auth: true },
     { re: /^\/privacy$/, view: viewPrivacy, auth: null },
   ];
 
@@ -736,6 +737,87 @@
     return load().then(function () { return { node: node, title: 'Contacts' }; });
   }
 
+  // ---- global search (mail + chats), entirely in this browser ----------------------------------------------------------
+  var SEARCH_MAIL_FOLDERS = ['inbox', 'sent', 'archive', 'spam'], SEARCH_MAIL_LIMIT = 100, SEARCH_CHATS = 40, SEARCH_CHAT_OLDER_PAGES = 2, SEARCH_MAX_HITS = 100;
+  function snippet(text, q) {
+    var i = String(text).toLowerCase().indexOf(q);
+    if (i < 0) { return null; }
+    var start = Math.max(0, i - 60), end = Math.min(text.length, i + q.length + 90);
+    return { before: (start > 0 ? '...' : '') + text.slice(start, i), hit: text.slice(i, i + q.length), after: text.slice(i + q.length, end) + (end < text.length ? '...' : '') };
+  }
+  function hitItem(link, headText, metaText, sn) {
+    var li = el('li', 'msg'), head = el('div', 'msg-main'), a = el('a', 'msg-subject', headText);
+    a.href = link; a.setAttribute('data-link', ''); head.appendChild(a); li.appendChild(head);
+    li.appendChild(el('p', 'msg-meta', metaText));
+    if (sn) {
+      var p = el('p', 'snippet'); p.appendChild(document.createTextNode(sn.before));
+      var m = document.createElement('mark'); m.textContent = sn.hit; p.appendChild(m); p.appendChild(document.createTextNode(sn.after)); li.appendChild(p);
+    }
+    return li;
+  }
+  function viewSearch() {
+    var node = clone('v-search'), form = role(node, 'form'), qIn = role(node, 'q'), go = role(node, 'go'), stopBtn = role(node, 'stop');
+    var prog = role(node, 'progress'), mailUl = role(node, 'mailhits'), chatUl = role(node, 'chathits');
+    var mailHead = role(node, 'mailhead'), chatHead = role(node, 'chathead'), cancelled = false, running = false;
+    stopBtn.addEventListener('click', function () { cancelled = true; });
+    form.addEventListener('submit', guard(async function (ev) {
+      ev.preventDefault();
+      if (running) { return; }
+      if (!M.state.unlocked.length) { throw new Error('Unlock your key first (see the box above).'); }
+      var q = qIn.value.trim().toLowerCase();
+      if (q.length < 2) { throw new Error('Type at least two characters.'); }
+      var inMail = role(node, 'inmail').checked, inChat = role(node, 'inchat').checked;
+      if (!inMail && !inChat) { throw new Error('Choose mail, chats or both.'); }
+      running = true; cancelled = false; go.disabled = true; stopBtn.hidden = false;
+      clear(mailUl); clear(chatUl); mailHead.hidden = true; chatHead.hidden = true;
+      var hits = 0, scanned = 0, capped = false;
+      function room() { if (hits >= SEARCH_MAX_HITS) { capped = true; } return !capped && !cancelled; }
+      try {
+        if (inMail) {
+          for (var fi = 0; fi < SEARCH_MAIL_FOLDERS.length && room(); fi++) {
+            var f = SEARCH_MAIL_FOLDERS[fi];
+            prog.textContent = 'Reading ' + f + '...';
+            var page = await M.list(f, null, SEARCH_MAIL_LIMIT);
+            for (var i = 0; i < page.items.length && room(); i++) {
+              scanned++;
+              if (i % 10 === 0) { prog.textContent = 'Reading ' + f + ': ' + (i + 1) + ' of ' + page.items.length + ' (' + hits + ' found)'; }
+              var v;
+              try { v = await M.open(page.items[i], f); } catch (e) { continue; }       // unreadable with the keys in this browser
+              var who = f === 'sent' ? (v.to || []).join(', ') : v.from;
+              var sn = snippet(v.subject || '', q) || snippet(v.body || '', q) || snippet(who || '', q);
+              if (!sn) { continue; }
+              hits++; mailHead.hidden = false;
+              mailUl.appendChild(hitItem('/message/' + f + '/' + page.items[i].id, v.subject || '(no subject)',
+                (f === 'sent' ? 'To ' : 'From ') + who + ' · ' + f + ' · ' + fmt(v.sentAt || Date.parse(page.items[i].created_at)), sn));
+            }
+          }
+        }
+        if (inChat && room()) {
+          var chats = T.list().slice(0, SEARCH_CHATS);
+          for (var ci = 0; ci < chats.length && room(); ci++) {
+            var chat = chats[ci];
+            prog.textContent = 'Reading chat ' + (ci + 1) + ' of ' + chats.length + ' (' + hits + ' found)';
+            try {
+              await T.loadLatest(chat.id);
+              for (var pg = 0; pg < SEARCH_CHAT_OLDER_PAGES && T.hasMore(chat.id) && !cancelled; pg++) { await T.loadOlder(chat.id); }
+            } catch (e) { continue; }
+            var tl = T.timeline(chat.id).filter(function (b) { return b.text; });
+            for (var ti = tl.length - 1; ti >= 0 && room(); ti--) {
+              scanned++;
+              var m = tl[ti], s2 = snippet(m.text, q) || snippet(m.from || '', q);
+              if (!s2) { continue; }
+              hits++; chatHead.hidden = false;
+              chatUl.appendChild(hitItem('/chats/' + chat.id, T.title(chat), (m.mine ? 'You' : m.from) + ' · ' + fmt(m.ts), s2));
+            }
+          }
+        }
+        prog.textContent = (cancelled ? 'Stopped. ' : '') + hits + ' result' + (hits === 1 ? '' : 's') + ' in ' + scanned + ' messages' + (capped ? ' (showing the first ' + SEARCH_MAX_HITS + '; narrow your search)' : '') + '.';
+      } finally { running = false; go.disabled = false; stopBtn.hidden = true; }
+    }));
+    mountUnlock(role(node, 'unlock'), function () { /* nothing to reload: search runs on demand */ });
+    return Promise.resolve({ node: node, title: 'Search' });
+  }
+
   // ---- scheduled mail --------------------------------------------------------------------------------------------------------
   function viewScheduled() {
     var node = clone('v-scheduled'), listEl = role(node, 'list'), emptyEl = role(node, 'empty');
@@ -1029,7 +1111,20 @@
       show('rotate-warning', !!server);
       show('s-unlock', !!haveLocal && !M.state.unlocked.length);
       show('s-export', !!server);
+      show('s-revoke', !!server);
       q('dl-backup').hidden = !haveLocal;
+      if (server) {
+        var days = Math.floor((Date.now() - Date.parse(server.created_at)) / 86400000);
+        q('key-age').hidden = days < 365;
+        q('key-age').textContent = days >= 365 ? 'This key is ' + days + ' days old. Replacing keys now and then is good practice; nothing breaks if you do not.' : '';
+      }
+      try {
+        var hist = (await M.keyHistory()).keys, hl = q('key-history'); clear(hl);
+        hist.forEach(function (k) {
+          hl.appendChild(el('li', '', C.formatFingerprint(k.fingerprint) + ' - ' + (k.revoked_at ? 'revoked ' + fmt(Date.parse(k.revoked_at)) : k.active ? 'current' : 'replaced') + ', created ' + fmt(Date.parse(k.created_at))));
+        });
+        show('s-history', hist.length > 0);
+      } catch (e) { show('s-history', false); }
       show('s-import', !!server);
       var syncAllowed = q('s-sync').dataset.allowed === '1';
       show('s-sync', !!server && (syncAllowed || server.has_server_backup));       // an existing copy can always be removed
@@ -1071,6 +1166,32 @@
       var k = await localKeyFor(server.fingerprint);
       if (!k) { throw new Error('No private key for the current key in this browser.'); }
       download('tormail-private-key-backup-' + server.fingerprint.slice(-8) + '.asc', k);
+    }));
+
+    q('f-revcert').addEventListener('submit', guard(async function (ev) {
+      ev.preventDefault();
+      var r = await M.makeRevocationCertificate(q('rev-reason').value, '');
+      download('tormail-revocation-certificate-' + r.fingerprint.slice(-8) + '.asc', r.certificate);
+      say('Revocation certificate downloaded. It has NOT been published. Keep it somewhere safe and separate from your key backup.');
+    }));
+    q('f-revoke').addEventListener('submit', guard(async function (ev) {
+      ev.preventDefault();
+      if (q('rev-confirm').value.trim() !== 'REVOKE') { throw new Error('Type REVOKE to confirm.'); }
+      var r = await M.makeRevocationCertificate(q('rev-reason').value, '');
+      await M.publishRevocation(r.certificate);
+      download('tormail-revocation-certificate-' + r.fingerprint.slice(-8) + '.asc', r.certificate);
+      q('rev-confirm').value = '';
+      await refreshKeyInfo(); await refresh();
+      say('Key revoked. Create a new key below to receive messages again. Your old key backup still opens your old mail.');
+    }));
+    q('f-revpublish').addEventListener('submit', guard(async function (ev) {
+      ev.preventDefault();
+      var file = q('rev-file').files[0];
+      if (!file || file.size > 100000) { throw new Error('Choose a revocation certificate file (under 100 KB).'); }
+      await M.publishRevocation((await file.text()).trim());
+      q('rev-file').value = '';
+      await refreshKeyInfo(); await refresh();
+      say('Key revoked with your saved certificate. Create a new key to receive messages again.');
     }));
 
     q('f-import').addEventListener('submit', guard(async function () {

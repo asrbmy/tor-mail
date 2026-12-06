@@ -55,6 +55,26 @@
     return { publicKey: out.publicKey, privateKey: out.privateKey, fingerprint: fingerprintOf(pub), kdf: strong ? 'argon2id' : 'iterated-sha256' };
   }
 
+  // ---- revocation -----------------------------------------------------------------------------------------
+  // A revocation certificate is the public key re-exported with OpenPGP's own revocation signature added. Anyone can check it: it must be
+  // revoked, and it must have the same fingerprint as the key they already trust. A server cannot forge one for a key it does not hold.
+  var REVOCATION_REASONS = { superseded: 1, compromised: 2, retired: 3 };
+  async function makeRevocation(unlockedPrivateKey, reason, text) {
+    var flag = REVOCATION_REASONS[reason];
+    if (flag === undefined) { throw new Error('Unknown revocation reason'); }
+    var out = await pgp.revokeKey({ key: unlockedPrivateKey, reasonForRevocation: { flag: flag, string: String(text || '').slice(0, 100) }, format: 'armored' });
+    return out.publicKey;
+  }
+  // Returns { valid, fingerprint }. valid is true only if the certificate is a revoked key with exactly this fingerprint.
+  async function checkRevocation(armored, expectedFingerprint) {
+    try {
+      var key = await pgp.readKey({ armoredKey: armored });
+      if (key.isPrivate()) { return { valid: false, fingerprint: null }; }
+      var fpr = key.getFingerprint().toUpperCase();
+      return { valid: fpr === String(expectedFingerprint || '').toUpperCase() && (await key.isRevoked()), fingerprint: fpr };
+    } catch (e) { return { valid: false, fingerprint: null }; }
+  }
+
   function fingerprintOf(key) { return key.getFingerprint().toUpperCase(); }
 
   function formatFingerprint(fpr) { return fpr.replace(/(.{4})/g, '$1 ').trim(); }
@@ -224,6 +244,7 @@
   root.TorMailCrypto = {
     MIN_PASSPHRASE: MIN_PASSPHRASE, checkPassphrase: checkPassphrase, generateKey: generateKey,
     readPublicKey: readPublicKey, fingerprintOf: fingerprintOf, formatFingerprint: formatFingerprint,
+    makeRevocation: makeRevocation, checkRevocation: checkRevocation,
     isPassphraseProtected: isPassphraseProtected, privateFingerprint: privateFingerprint, unlock: unlock,
     newThreadId: newThreadId, isThreadId: function (s) { return typeof s === 'string' && THREAD_RE.test(s); },
     encryptMessage: encryptMessage, decryptMessage: decryptMessage, solvePow: solvePow,

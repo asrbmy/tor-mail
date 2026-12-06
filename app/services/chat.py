@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import FederationBlobIn, Chat, ChatBlob, ChatMember, ChatMessage, ChatRemote, FederationJob, RemoteServer, User, UserKey, utcnow
+from app.models import FederationBlobIn, Chat, ChatBlob, ChatInvite, ChatMember, ChatMessage, ChatRemote, FederationJob, RemoteServer, User, UserKey, utcnow
 from app.security import policy, ratelimit
 
 ARMOR_BEGIN = "-----BEGIN PGP MESSAGE-----"
@@ -102,6 +102,12 @@ def _check_keys(db: Session, users: list[User]) -> None:
     missing = [u.username for u in users if u.id not in keyed]
     if missing:
         raise MissingKey("No encryption key yet for: " + ", ".join(missing))
+
+
+def _refuse_invites_only(users: list[User]) -> None:
+    names = [u.username for u in users if u.invites_only]
+    if names:
+        raise Invalid("These people only join groups by invitation, so invite them instead: " + ", ".join(names))
 
 
 def _lookup(db: Session, names: list[str]) -> list[User]:
@@ -205,6 +211,7 @@ def create_group(db: Session, settings: Settings, user: User, names: list[str], 
     if len(others) + 1 > settings.chat_max_members:
         raise Invalid(f"A group can have at most {settings.chat_max_members} members")
     _check_keys(db, [user, *others])
+    _refuse_invites_only(others)
     meta = _armored(meta_ciphertext, settings.chat_max_message_bytes)
     chat = Chat(kind="group", created_at=now, updated_at=now, meta_ciphertext=meta)
     db.add(chat)
@@ -236,7 +243,7 @@ def chat_item(chat: Chat, me: ChatMember, members: list[dict], unread: int, last
     return {
         "id": str(chat.id), "kind": chat.kind, "members": members, "members_version": chat.members_version,
         "rev": chat.rev, "updated_at": _iso(chat.updated_at), "ttl_seconds": chat.ttl_seconds, "last_seq": chat.last_seq,
-        "my_role": me.role, "my_last_read_seq": me.last_read_seq, "my_joined_seq": me.joined_seq,
+        "send_policy": chat.send_policy, "my_role": me.role, "my_last_read_seq": me.last_read_seq, "my_joined_seq": me.joined_seq,
         "meta_ciphertext": chat.meta_ciphertext.decode() if chat.meta_ciphertext else None,
         "unread": unread, "last_message": last,
     }
@@ -331,6 +338,8 @@ def send_message(db: Session, settings: Settings, user: User, chat_id: uuid.UUID
     if ttl is not None and ttl not in TTL_CHOICES:
         raise Invalid("Unsupported timer")
     chat, me = _membership(db, user, chat_id, lock=True)
+    if chat.send_policy == "admins" and me.role != "admin":
+        raise Forbidden("Only group admins can write in this group")
     if client_id:
         prior = db.scalar(select(ChatMessage).where(ChatMessage.chat_id == chat.id, ChatMessage.sender_id == user.id, ChatMessage.client_id == client_id))
         if prior is not None:
@@ -451,6 +460,7 @@ def add_members(db: Session, settings: Settings, user: User, chat_id: uuid.UUID,
     if len(existing) + len(new) > settings.chat_max_members:
         raise Invalid(f"A group can have at most {settings.chat_max_members} members")
     _check_keys(db, new)
+    _refuse_invites_only(new)
     chat.meta_ciphertext = _armored(meta_ciphertext, settings.chat_max_message_bytes)   # re-encrypted so newcomers read the title
     db.add_all([ChatMember(chat_id=chat.id, user_id=u.id, role="member", joined_seq=chat.last_seq) for u in new])
     chat.members_version += 1
@@ -541,6 +551,7 @@ def _drop_member(db: Session, chat: Chat, member: ChatMember, now: datetime) -> 
 def _delete_chat(db: Session, chat: Chat) -> None:
     db.execute(delete(ChatBlob).where(ChatBlob.chat_id == chat.id))
     db.execute(delete(ChatMessage).where(ChatMessage.chat_id == chat.id))
+    db.execute(delete(ChatInvite).where(ChatInvite.chat_id == chat.id))
     db.delete(chat)
 
 
@@ -552,6 +563,7 @@ def on_account_deleted(db: Session, user_id: uuid.UUID, now: datetime | None = N
         member = db.get(ChatMember, (chat.id, user_id))
         if member is not None:
             _drop_member(db, chat, member, now)
+    db.execute(delete(ChatInvite).where((ChatInvite.invitee_id == user_id) | (ChatInvite.inviter_id == user_id)))
     db.execute(update(ChatMessage).where(ChatMessage.sender_id == user_id).values(sender_id=None))
     db.execute(update(ChatBlob).where(ChatBlob.uploader_id == user_id).values(uploader_id=None))
 
@@ -612,6 +624,7 @@ def purge(db: Session, settings: Settings, now: datetime | None = None) -> dict:
         db.execute(delete(ChatMessage).where(ChatMessage.id.in_(chunk)))
     orphans = db.execute(delete(ChatBlob).where(ChatBlob.message_id.is_(None), ChatBlob.created_at < now - UNATTACHED_BLOB_TTL)).rowcount
     orphans = (orphans or 0) + (db.execute(delete(FederationBlobIn).where(FederationBlobIn.created_at < now - UNATTACHED_BLOB_TTL)).rowcount or 0)
+    db.execute(delete(ChatInvite).where(ChatInvite.created_at < now - INVITE_TTL))
     db.commit()
     return {"messages": len(expired), "tombstones": len(old_tombs), "blobs": orphans or 0}
 
@@ -626,3 +639,138 @@ def delivery_states(db: Session, user: User, chat_id: uuid.UUID, limit: int = 50
     from app.federation import status as fed_status
     states = fed_status.for_chat(db, [i for i, _ in rows])
     return {str(seq): states.get(i, "queued") for i, seq in rows}
+
+
+# ---- group permissions and invitations ----------------------------------------------------------------------
+
+INVITE_TTL = timedelta(days=7)
+MAX_PENDING_INVITES_PER_CHAT = 20
+MAX_PENDING_INVITES_PER_USER = 50
+
+
+def set_send_policy(db: Session, user: User, chat_id: uuid.UUID, policy_value: str, now: datetime | None = None) -> None:
+    """Admins choose who may post: everyone, or only admins (an announcement group). The server enforces it on every send."""
+    now = now or utcnow()
+    if policy_value not in ("all", "admins"):
+        raise Invalid("Unknown setting")
+    chat, me = _membership(db, user, chat_id, lock=True)
+    if chat.kind != "group":
+        raise Invalid("Only groups have this setting")
+    if me.role != "admin":
+        raise Forbidden("Only group admins can change who may write")
+    if chat.send_policy != policy_value:
+        chat.send_policy = policy_value
+        _touch(chat, now)
+        db.commit()
+
+
+def set_invites_only(db: Session, user: User, value: bool) -> None:
+    user.invites_only = bool(value)
+    db.commit()
+
+
+def _invite_item(inv: ChatInvite, inviter: str, chat_id=None) -> dict:
+    return {"id": str(inv.id), "chat_id": str(inv.chat_id), "inviter": inviter, "created_at": _iso(inv.created_at), "expires_at": _iso(inv.created_at + INVITE_TTL)}
+
+
+def invite(db: Session, settings: Settings, user: User, chat_id: uuid.UUID, username: str, members_version: int, meta_ciphertext: str,
+           now: datetime | None = None) -> dict:
+    now = now or utcnow()
+    raw = _armored(meta_ciphertext, settings.chat_max_message_bytes)
+    chat, me = _membership(db, user, chat_id, lock=True)
+    if chat.kind != "group":
+        raise Invalid("Only groups have invitations")
+    if me.role != "admin":
+        raise Forbidden("Only group admins can invite people")
+    if chat.members_version != members_version:
+        raise MembersChanged(chat.members_version)
+    _limit(db, f"chatinvite:{user.id}", settings.chat_new_per_hour, 3600, now)
+    (target,) = _lookup(db, [username])
+    if db.get(ChatMember, (chat.id, target.id)) is not None:
+        raise Invalid("That person is already a member")
+    if target.id == user.id:
+        raise Invalid("You are already a member")
+    _check_keys(db, [target])
+    db.execute(delete(ChatInvite).where(ChatInvite.created_at < now - INVITE_TTL))
+    if db.scalar(select(func.count()).select_from(ChatInvite).where(ChatInvite.chat_id == chat.id)) >= MAX_PENDING_INVITES_PER_CHAT:
+        raise Invalid("This group has too many open invitations. Cancel some first.")
+    if db.scalar(select(func.count()).select_from(ChatInvite).where(ChatInvite.invitee_id == target.id)) >= MAX_PENDING_INVITES_PER_USER:
+        raise Invalid("That person has too many open invitations.")
+    members = db.scalar(select(func.count()).select_from(ChatMember).where(ChatMember.chat_id == chat.id))
+    if members + 1 > settings.chat_max_members:
+        raise Invalid(f"A group can have at most {settings.chat_max_members} members")
+    old = db.scalar(select(ChatInvite).where(ChatInvite.chat_id == chat.id, ChatInvite.invitee_id == target.id))
+    if old is not None:
+        db.delete(old)
+        db.flush()
+    inv = ChatInvite(chat_id=chat.id, invitee_id=target.id, inviter_id=user.id, members_version=members_version, meta_ciphertext=raw, created_at=now)
+    db.add(inv)
+    db.commit()
+    return _invite_item(inv, user.username)
+
+
+def my_invites(db: Session, user: User, now: datetime | None = None) -> list[dict]:
+    now = now or utcnow()
+    rows = db.execute(select(ChatInvite, User.username).join(User, User.id == ChatInvite.inviter_id)
+                      .where(ChatInvite.invitee_id == user.id, ChatInvite.created_at >= now - INVITE_TTL).order_by(ChatInvite.created_at))
+    return [_invite_item(i, name) for i, name in rows]
+
+
+def chat_invites(db: Session, user: User, chat_id: uuid.UUID, now: datetime | None = None) -> list[dict]:
+    now = now or utcnow()
+    chat, me = _membership(db, user, chat_id)
+    if me.role != "admin":
+        raise Forbidden("Only group admins can see invitations")
+    rows = db.execute(select(ChatInvite, User.username).join(User, User.id == ChatInvite.invitee_id)
+                      .where(ChatInvite.chat_id == chat.id, ChatInvite.created_at >= now - INVITE_TTL).order_by(ChatInvite.created_at))
+    return [{"id": str(i.id), "invitee": name, "created_at": _iso(i.created_at), "current": i.members_version == chat.members_version} for i, name in rows]
+
+
+def cancel_invite(db: Session, user: User, chat_id: uuid.UUID, invite_id: uuid.UUID) -> None:
+    chat, me = _membership(db, user, chat_id)
+    if me.role != "admin":
+        raise Forbidden("Only group admins can cancel invitations")
+    inv = db.get(ChatInvite, invite_id)
+    if inv is None or inv.chat_id != chat.id:
+        raise NotFound
+    db.delete(inv)
+    db.commit()
+
+
+def decline_invite(db: Session, user: User, invite_id: uuid.UUID) -> None:
+    inv = db.get(ChatInvite, invite_id)
+    if inv is None or inv.invitee_id != user.id:
+        raise NotFound
+    db.delete(inv)
+    db.commit()
+
+
+def accept_invite(db: Session, settings: Settings, user: User, invite_id: uuid.UUID, now: datetime | None = None) -> uuid.UUID:
+    """Joins the group. The group's encrypted details were prepared for exactly this membership, so if anyone joined or left since,
+    the invitation is void (an admin has to invite again): otherwise the new member could not read them, or a removed person could."""
+    now = now or utcnow()
+    inv = db.get(ChatInvite, invite_id)
+    if inv is None or inv.invitee_id != user.id or inv.created_at < now - INVITE_TTL:
+        raise NotFound
+    chat = db.scalar(select(Chat).where(Chat.id == inv.chat_id).with_for_update())
+    if chat is None:
+        raise NotFound
+    if chat.members_version != inv.members_version:
+        db.delete(inv)
+        db.commit()
+        raise Invalid("The group changed since you were invited. Ask an admin to invite you again.")
+    if db.get(ChatMember, (chat.id, user.id)) is not None:
+        db.delete(inv)
+        db.commit()
+        raise Invalid("You are already in this group")
+    count = db.scalar(select(func.count()).select_from(ChatMember).where(ChatMember.chat_id == chat.id))
+    if count + 1 > settings.chat_max_members:
+        raise Invalid(f"A group can have at most {settings.chat_max_members} members")
+    _check_keys(db, [user])
+    chat.meta_ciphertext = inv.meta_ciphertext
+    db.add(ChatMember(chat_id=chat.id, user_id=user.id, role="member", joined_seq=chat.last_seq))
+    chat.members_version += 1
+    _touch(chat, now)
+    db.delete(inv)
+    db.commit()
+    return chat.id

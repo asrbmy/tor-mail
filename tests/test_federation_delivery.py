@@ -372,3 +372,39 @@ def test_sender_sees_chat_message_delivery_state(net):
     a.add_user("carol")
     c2 = ca.post("/api/chats", json={"kind": "direct", "username": "carol"}).json()
     assert ca.get(f"/api/chats/{c2['id']}/delivery").json() == {"states": {}}
+
+
+def test_rotated_server_key_reaches_the_peer_automatically_and_delivery_resumes(net, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from app.federation import identity
+    from app.models import RemoteServer
+    tor, a, b = net
+    a.stop()
+    stmt_file = tmp_path / "statement.json"
+    env = {**os.environ, **a.env}
+    r = subprocess.run([sys.executable, "-m", "scripts.federation", "rotate", str(stmt_file)], env=env, cwd=str(__import__("tests.federation_harness", fromlist=["ROOT"]).ROOT),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    new_key = json.loads(stmt_file.read_text())["new_key"]
+    with b.session() as db:
+        assert db.scalar(select(RemoteServer.public_key).where(RemoteServer.onion == a.onion)) != new_key      # nothing told them yet
+    a.start()                                                                                                    # the worker now delivers the statement
+    wait_for(lambda: _pinned(b, a.onion) == new_key, timeout=40)
+    # mail from the rotated server (signed with the new key) is now accepted by the peer
+    send_from(a, "alice", [f"bobby@{b.onion}"])
+    wait_for(lambda: any(j.status == "delivered" for j in job_of(a)), timeout=40)
+    with b.session() as db:
+        assert db.query(Message).count() == 1
+    from app.models import FederationRotation
+    with a.session() as db:
+        assert [x.state for x in db.scalars(select(FederationRotation))] == ["delivered"]
+    assert identity.public_b64(identity.ServerIdentity.load(a.key_path).public_raw) == new_key
+
+
+def _pinned(inst, onion):
+    from app.models import RemoteServer
+    with inst.session() as db:
+        return db.scalar(select(RemoteServer.public_key).where(RemoteServer.onion == onion))

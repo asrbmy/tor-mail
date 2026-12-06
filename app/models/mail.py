@@ -129,3 +129,24 @@ class ScheduledMail(Base):
     error: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ScheduledChat(Base):
+    """A chat message the browser already encrypted and signed, held until `deliver_at`. It is encrypted to the chat's members as they were when
+    it was scheduled (`members_version`); if the member list changes before it is due it is NOT sent, because it would reach the wrong people.
+    The server sees the chat and the time (as for any send), never the text. Text only: no attachments."""
+    __tablename__ = "scheduled_chat"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    sender_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    members_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ttl_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    client_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    deliver_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

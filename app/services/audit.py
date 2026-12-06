@@ -15,7 +15,7 @@ GENESIS = "0" * 64
 ACTIONS = {
     "admin_login", "admin_login_failed", "denied", "account_suspend", "account_unsuspend", "account_delete", "sessions_revoke",
     "setting_change", "role_grant", "role_remove", "mfa_enable", "mfa_disable", "mfa_seal", "backup_status_seen", "release_status_seen",
-    "fed_server_add", "fed_server_approve", "fed_server_block", "fed_server_revoke", "fed_key_change", "fed_key_rotate", "fed_job_retry", "fed_job_purge",
+    "fed_server_add", "fed_server_approve", "fed_server_block", "fed_server_revoke", "fed_key_change", "fed_key_rotate", "fed_rotation_queue", "fed_job_retry", "fed_job_purge",
 }
 
 

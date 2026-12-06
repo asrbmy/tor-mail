@@ -19,6 +19,8 @@
   var chats = {};            // id -> chat item from the server
   var stores = {};           // id -> { events: {seq: ev}, deleted: {seq:1}, min, max, more, busy }
   var titles = {};           // meta ciphertext -> title
+  var details = {};          // meta ciphertext -> {description, avatar (base64 JPEG)} from an admin-signed meta
+  var avatarUrls = {};       // meta ciphertext -> blob: URL of the avatar
   var rosters = {};          // meta ciphertext -> member list signed by a group admin (null if absent or not trustworthy)
   var previews = {};         // last message id -> short text
   var files = {};            // blob id -> { url, signature, mime }
@@ -268,10 +270,11 @@
           var r = await C.decryptObject({ armored: c.meta_ciphertext, keys: M.state.unlocked, senderPublics: keys });
           var good = r.object.t === 'meta' && typeof r.object.title === 'string' && r.signature === 'valid';
           titles[c.meta_ciphertext] = good ? r.object.title.slice(0, 80) : 'Group chat';
+          details[c.meta_ciphertext] = good ? cleanDetails(r.object) : { description: '', avatar: '' };
           // The roster only counts if an admin of this chat signed it (the signature was checked against the members' keys above).
           var signer = good && c.members.filter(function (m) { return m.username === r.object.by && m.role === 'admin'; })[0];
           rosters[c.meta_ciphertext] = signer && Array.isArray(r.object.roster) ? r.object.roster.slice(0, 500).map(String) : null;
-        } catch (e) { titles[c.meta_ciphertext] = 'Group chat'; rosters[c.meta_ciphertext] = null; }
+        } catch (e) { titles[c.meta_ciphertext] = 'Group chat'; details[c.meta_ciphertext] = { description: '', avatar: '' }; rosters[c.meta_ciphertext] = null; }
         changed = true;
       }
       var m = c.last_message;
@@ -337,7 +340,7 @@
   }
   function stop() {
     poll.running = false; poll.gen++; poll.cursor = null;
-    chats = {}; stores = {}; titles = {}; previews = {}; revokeFiles();
+    chats = {}; stores = {}; titles = {}; details = {}; previews = {}; revokeFiles();
     emit('chats');
   }
 
@@ -380,6 +383,11 @@
       var payload = Object.assign({ v: 1, t: kind, id: uuid4(), chat: await bindId(chatId), from: await myAddress(chatId), ts: Date.now() }, fields);
       if (kind === 'msg') { payload.files = fmeta; }
       var armored = await C.encryptObject({ signingKey: prep.id.signer, publics: prep.pubs, object: payload });
+      if (opts.scheduleAt) {
+        // Encrypted now to the people who are in the chat now; the server only holds the ciphertext until it is due.
+        return postWithRetry('/api/chats/' + chatId + '/scheduled', { ciphertext: armored, members_version: c.members_version,
+          ttl_seconds: opts.ttl || undefined, client_id: payload.id, deliver_at: opts.scheduleAt.toISOString() });
+      }
       try {
         // The same request (same ciphertext, same client_id) is retried when the network or the service hiccups. The server stores
         // it once, so a retry after a lost response can never create a duplicate message.
@@ -405,6 +413,24 @@
     if (text.length > LIMITS.text) { return Promise.reject(new Error('Message is too long.')); }
     return post(chatId, 'msg', { text: text, reply: opts.reply || null }, opts);
   }
+  function scheduleText(chatId, text, when, opts) {
+    opts = Object.assign({}, opts || {}, { scheduleAt: when });
+    if (opts.files && opts.files.length) { return Promise.reject(new Error('Scheduled messages are text only. Remove the attachments or send now.')); }
+    return sendText(chatId, text, opts);
+  }
+  async function listScheduled(chatId) {
+    var r = await M.request('GET', '/api/chats/' + chatId + '/scheduled');
+    var out = [];
+    for (var i = 0; i < r.items.length; i++) {
+      var it = r.items[i], text = null;
+      if (it.ciphertext) {
+        try { text = (await C.decryptObject({ armored: it.ciphertext, keys: M.state.unlocked, senderPublics: [] })).object.text; } catch (e) { text = null; }
+      }
+      out.push({ id: it.id, deliverAt: Date.parse(it.deliver_at), state: it.state, error: it.error, text: text });
+    }
+    return out;
+  }
+  function cancelScheduled(chatId, id) { return M.request('DELETE', '/api/chats/' + chatId + '/scheduled/' + id); }
   function edit(chatId, msgId, text, opts) {
     if (!text.trim() || text.length > LIMITS.text) { return Promise.reject(new Error('Message text is empty or too long.')); }
     return post(chatId, 'edit', { target: msgId, text: text }, opts);
@@ -429,10 +455,29 @@
   }
 
   // ---- creating and managing chats --------------------------------------------------------------------------
-  async function metaFor(titleText, names, opts) {
+  var AVATAR_MAX = 16000;     // characters of base64 (about 12 KB of JPEG)
+  function cleanDetails(o) {
+    var d = typeof o.description === 'string' ? o.description.slice(0, 500) : '';
+    var a = typeof o.avatar === 'string' && o.avatar.length <= AVATAR_MAX && /^\/9j\/[A-Za-z0-9+\/]*={0,2}$/.test(o.avatar) ? o.avatar : '';   // JPEG only ("/9j/" is FF D8 FF)
+    return { description: d, avatar: a };
+  }
+  function detailsOf(chat) { return (chat && chat.meta_ciphertext && details[chat.meta_ciphertext]) || { description: '', avatar: '' }; }
+  function description(chat) { return detailsOf(chat).description; }
+  function avatarUrl(chat) {
+    var d = detailsOf(chat); if (!d.avatar) { return null; }
+    var k = chat.meta_ciphertext;
+    if (!avatarUrls[k]) {
+      var bin = atob(d.avatar), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+      avatarUrls[k] = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    }
+    return avatarUrls[k];
+  }
+  async function metaFor(titleText, names, opts, extra) {
+    extra = cleanDetails(extra || {});
     var id = await M.identity();
     var pubs = (await M.recipientKeys(names.filter(function (n) { return n !== me(); }), { accept: opts && opts.acceptKeyChange })).concat([id.publicKey]);
-    return C.encryptObject({ signingKey: id.signer, publics: pubs, object: { v: 1, t: 'meta', title: titleText, by: me(), ts: Date.now(), roster: names.slice().sort() } });
+    return C.encryptObject({ signingKey: id.signer, publics: pubs, object: { v: 1, t: 'meta', title: titleText, description: extra.description, avatar: extra.avatar, by: me(), ts: Date.now(), roster: names.slice().sort() } });
   }
   // Members the server lists that the latest admin-signed roster does not contain: a hostile or buggy server added them.
   // Removals never trigger this (the roster can only be older than the list). Groups without a roster are not checked.
@@ -447,12 +492,12 @@
     chats[c.id] = c; emit('chats');
     return c;
   }
-  async function createGroup(titleText, names, opts) {
+  async function createGroup(titleText, names, opts, extra) {
     var clean = Array.from(new Set(names.map(function (n) { return n.trim().toLowerCase(); }).filter(Boolean)));
     if (!titleText.trim()) { throw new Error('Give the group a name.'); }
-    var meta = await metaFor(titleText.trim().slice(0, 80), clean.concat([me()]), opts);
+    var meta = await metaFor(titleText.trim().slice(0, 80), clean.concat([me()]), opts, extra);
     var c = await M.request('POST', '/api/chats', { kind: 'group', members: clean, meta_ciphertext: meta });
-    chats[c.id] = c; titles[c.meta_ciphertext] = titleText.trim().slice(0, 80); emit('chats');
+    chats[c.id] = c; titles[c.meta_ciphertext] = titleText.trim().slice(0, 80); details[c.meta_ciphertext] = cleanDetails(extra || {}); emit('chats');
     return c;
   }
   async function addMembers(chatId, names, opts) {
@@ -462,26 +507,73 @@
     if (!current) { throw new Error('Unlock your key so the group name can be re-encrypted for the new members.'); }
     var clean = names.map(function (n) { return n.trim().toLowerCase(); }).filter(Boolean);
     var all = c.members.map(function (m) { return m.username; }).concat(clean);
-    var meta = await metaFor(current, Array.from(new Set(all)), opts);
+    var meta = await metaFor(current, Array.from(new Set(all)), opts, detailsOf(c));
     await M.request('POST', '/api/chats/' + chatId + '/members', { usernames: clean, members_version: c.members_version, meta_ciphertext: meta });
     return refreshChat(chatId);
   }
-  async function rename(chatId, newTitle, opts) {
-    newTitle = String(newTitle || '').trim().slice(0, 80);
-    if (!newTitle) { throw new Error('Give the group a name.'); }
+  async function updateDetails(chatId, change, opts) {
     for (var attempt = 0; ; attempt++) {
       var c = await refreshChat(chatId);
-      var meta = await metaFor(newTitle, c.members.map(function (m) { return m.username; }), opts);
+      if (titles[c.meta_ciphertext] === undefined) { await decodeTitles(); }
+      var title0 = change.title !== undefined ? String(change.title || '').trim().slice(0, 80) : titles[c.meta_ciphertext];
+      if (!title0) { throw new Error('Give the group a name.'); }
+      var cur = detailsOf(c);
+      var extra = { description: change.description !== undefined ? String(change.description).trim() : cur.description, avatar: change.avatar !== undefined ? change.avatar : cur.avatar };
+      if (extra.avatar && cleanDetails(extra).avatar === '') { throw new Error('That picture is not usable.'); }
+      var meta = await metaFor(title0, c.members.map(function (m) { return m.username; }), opts, extra);
       try {
         await M.request('PUT', '/api/chats/' + chatId + '/meta', { meta_ciphertext: meta, members_version: c.members_version });
-        titles[meta] = newTitle;
-        return refreshChat(chatId);
+        titles[meta] = title0; details[meta] = cleanDetails(extra);
+        var fresh = await refreshChat(chatId);
+        await decodeTitles();           // the server may return the ciphertext in a normalised form; read it now so the page shows the new details at once
+        emit('chats');
+        return fresh;
       } catch (e) {
         if (e && e.status === 409 && e.detail === 'members_changed' && attempt === 0) { continue; }   // someone joined meanwhile: re-encrypt
         throw e;
       }
     }
   }
+  function rename(chatId, newTitle, opts) { return updateDetails(chatId, { title: newTitle }, opts); }
+  // A picture is scaled to 96x96 and re-encoded as JPEG in the browser, which also drops all metadata, then sent inside the encrypted group details.
+  async function pictureFromFile(file) {
+    if (!file || !/^image\/(png|jpeg|gif|webp)$/.test(file.type)) { throw new Error('Choose a PNG, JPEG, GIF or WebP picture.'); }
+    var bmp = await createImageBitmap(file);
+    var cv = document.createElement('canvas'); cv.width = cv.height = 96;
+    var ctx = cv.getContext('2d'), side = Math.min(bmp.width, bmp.height);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 96, 96);
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 96, 96);
+    var blob = await new Promise(function (res) { cv.toBlob(res, 'image/jpeg', 0.8); });
+    var bytes = new Uint8Array(await blob.arrayBuffer()), bin = '';
+    for (var i = 0; i < bytes.length; i++) { bin += String.fromCharCode(bytes[i]); }
+    var b64 = btoa(bin);
+    if (b64.length > AVATAR_MAX) { throw new Error('That picture is too detailed. Try a simpler one.'); }
+    return b64;
+  }
+  async function setSendPolicy(chatId, value) {
+    await M.request('PUT', '/api/chats/' + chatId + '/policy', { send_policy: value });
+    return refreshChat(chatId);
+  }
+  async function inviteMember(chatId, username, opts) {
+    var name = String(username || '').trim().toLowerCase();
+    if (!name) { throw new Error('Enter a username.'); }
+    for (var attempt = 0; ; attempt++) {
+      var c = await refreshChat(chatId);
+      if (titles[c.meta_ciphertext] === undefined) { await decodeTitles(); }
+      var current = titles[c.meta_ciphertext];
+      if (!current) { throw new Error('Unlock your key so the group details can be prepared for the invitee.'); }
+      var all = c.members.map(function (m) { return m.username; }).concat([name]);
+      var meta = await metaFor(current, Array.from(new Set(all)), opts, detailsOf(c));
+      try { return await M.request('POST', '/api/chats/' + chatId + '/invites', { username: name, members_version: c.members_version, meta_ciphertext: meta }); }
+      catch (e) { if (e && e.status === 409 && e.detail === 'members_changed' && attempt === 0) { continue; } throw e; }
+    }
+  }
+  function listInvites() { return M.request('GET', '/api/chats/invites'); }
+  function chatInvites(chatId) { return M.request('GET', '/api/chats/' + chatId + '/invites'); }
+  function cancelInvite(chatId, id) { return M.request('DELETE', '/api/chats/' + chatId + '/invites/' + id); }
+  async function acceptInvite(id) { var r = await M.request('POST', '/api/chats/invites/' + id + '/accept', {}); await refreshAll(); return r.chat_id; }
+  function declineInvite(id) { return M.request('DELETE', '/api/chats/invites/' + id); }
+  function setInvitesOnly(on) { return M.request('PUT', '/api/chats/invites-only', { invites_only: !!on }); }
   async function setRole(chatId, username, role) {
     await M.request('PUT', '/api/chats/' + chatId + '/members/' + encodeURIComponent(username) + '/role', { role: role });
     return refreshChat(chatId);
@@ -517,22 +609,25 @@
   function revokeFiles() {
     Object.keys(files).forEach(function (k) { try { URL.revokeObjectURL(files[k].url); } catch (e) { /* ignore */ } });
     files = {};
+    Object.keys(avatarUrls).forEach(function (k) { try { URL.revokeObjectURL(avatarUrls[k]); } catch (e) { /* ignore */ } });
+    avatarUrls = {};
   }
 
   M.onChange(function () {
     if (!M.state.username) { return; }
     if (M.state.unlocked.length) { redecode().then(decodeTitles).catch(function () { /* cosmetic */ }); }
-    else { revokeFiles(); titles = {}; previews = {}; Object.keys(stores).forEach(function (k) { delete stores[k]; }); emit('chats'); emit('locked'); }
+    else { revokeFiles(); titles = {}; details = {}; previews = {}; Object.keys(stores).forEach(function (k) { delete stores[k]; }); emit('chats'); emit('locked'); }
   });
 
   root.TorChat = {
-    EMOJI: EMOJI, TTL_LABELS: TTL_LABELS, LIMITS: LIMITS,
+    EMOJI: EMOJI, TTL_LABELS: TTL_LABELS, LIMITS: LIMITS, newId: uuid4,
     onChange: function (f) { listeners.push(f); return function () { listeners = listeners.filter(function (x) { return x !== f; }); }; },
     start: start, stop: stop, refreshAll: refreshAll, refreshChat: refreshChat,
-    list: list, get: get, title: title, unexpectedMembers: unexpectedMembers, others: others, unread: unread, unreadTotal: unreadTotal, preview: preview, ttlLabel: ttlLabel,
+    list: list, get: get, title: title, description: description, avatarUrl: avatarUrl, updateDetails: updateDetails, pictureFromFile: pictureFromFile, setSendPolicy: setSendPolicy,
+    inviteMember: inviteMember, listInvites: listInvites, chatInvites: chatInvites, cancelInvite: cancelInvite, acceptInvite: acceptInvite, declineInvite: declineInvite, setInvitesOnly: setInvitesOnly, unexpectedMembers: unexpectedMembers, others: others, unread: unread, unreadTotal: unreadTotal, preview: preview, ttlLabel: ttlLabel,
     prefs: prefs, setPref: setPref, flag: flag, setFlag: setFlag,
     loadLatest: loadLatest, loadOlder: loadOlder, timeline: timeline, hasMore: hasMore, deletedCount: deletedCount,
-    sendText: sendText, edit: edit, react: react, removeMessage: removeMessage, markRead: markRead,
+    sendText: sendText, scheduleText: scheduleText, listScheduled: listScheduled, cancelScheduled: cancelScheduled, edit: edit, react: react, removeMessage: removeMessage, markRead: markRead,
     createDirect: createDirect, createGroup: createGroup, addMembers: addMembers, removeMember: removeMember, rename: rename, setRole: setRole, setTtl: setTtl, hide: hide,
     fileURL: fileURL, cachedFile: function (blobId) { return !!files[blobId]; },
   };
