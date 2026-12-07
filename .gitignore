@@ -12,3 +12,4 @@ backups/
 node_modules/
 /.update.lock
 .update.lock
+loadtest/accounts.json

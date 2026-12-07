@@ -276,15 +276,22 @@ def list_chats(db: Session, user: User, after: datetime | None = None, now: date
         .where(ChatMessage.chat_id.in_(ids), ChatMessage.seq > ChatMember.last_read_seq, ChatMessage.seq > ChatMember.joined_seq,
                or_(ChatMessage.sender_id.is_(None), ChatMessage.sender_id != user.id), ChatMessage.deleted_at.is_(None), _alive(now))
         .group_by(ChatMessage.chat_id)).all()) if ids else {}
+    # The newest visible message of every chat in ONE query (a window function), instead of one query per chat.
+    lasts: dict[uuid.UUID, tuple] = {}
+    if ids:
+        ranked = (select(ChatMessage.id.label("mid"), func.row_number().over(partition_by=ChatMessage.chat_id, order_by=ChatMessage.seq.desc()).label("rn"))
+                  .join(ChatMember, and_(ChatMember.chat_id == ChatMessage.chat_id, ChatMember.user_id == user.id))
+                  .where(ChatMessage.chat_id.in_(ids), ChatMessage.seq > ChatMember.joined_seq, ChatMessage.deleted_at.is_(None), _alive(now))
+                  .subquery())
+        for m, sender in db.execute(
+                select(ChatMessage, func.coalesce(User.username, ChatMessage.remote_sender)).outerjoin(User, User.id == ChatMessage.sender_id)
+                .join(ranked, ranked.c.mid == ChatMessage.id).where(ranked.c.rn == 1)):
+            lasts[m.chat_id] = (m, sender)
     out = []
     for chat, me in pairs:
-        last_row = db.execute(
-            select(ChatMessage, func.coalesce(User.username, ChatMessage.remote_sender)).outerjoin(User, User.id == ChatMessage.sender_id)
-            .where(ChatMessage.chat_id == chat.id, ChatMessage.seq > me.joined_seq, ChatMessage.deleted_at.is_(None), _alive(now))
-            .order_by(ChatMessage.seq.desc()).limit(1)).first()
         last = None
-        if last_row:
-            m, sender = last_row
+        if chat.id in lasts:
+            m, sender = lasts[chat.id]
             last = _msg_item(m, sender)
             if m.size_bytes > PREVIEW_MAX_BYTES:
                 last["ciphertext"] = None          # too big to inline; the client shows a generic preview

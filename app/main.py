@@ -119,7 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secret = settings.secret_key.encode() if settings.secret_key else secrets.token_bytes(32)
     app.state.passwords = PasswordService(settings)
     app.state.chat_waiters = {}   # user id -> events of open long-poll requests (in-process wake-ups)
-    app.state.chat_bus = ChatBus(settings.database_url, app.state.session_factory, app.state.chat_waiters)   # cross-process wake-ups on PostgreSQL
+    app.state.chat_bus = ChatBus(settings.database_direct_url or settings.database_url, app.state.session_factory, app.state.chat_waiters)   # cross-process wake-ups on PostgreSQL
 
     if not settings.cookie_secure:
         log.warning("event=insecure_config detail=cookie_secure_disabled")

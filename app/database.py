@@ -14,6 +14,10 @@ def make_engine(url: str, settings=None) -> Engine:
         if url.startswith(("postgresql", "postgres")):
             kwargs["connect_args"] = {"connect_timeout": settings.db_connect_timeout_seconds,
                                       "options": f"-c statement_timeout={settings.db_statement_timeout_ms}"}
+            if settings.db_pgbouncer:
+                # Transaction pooling: no per-connection prepared statements, and no startup `options` (PgBouncer would refuse them).
+                # The statement timeout must then be set on the database role: see docs/PGBOUNCER.md.
+                kwargs["connect_args"] = {"connect_timeout": settings.db_connect_timeout_seconds, "prepare_threshold": None}
     if is_sqlite:
         kwargs = {"connect_args": {"check_same_thread": False}}
         if url in ("sqlite://", "sqlite:///:memory:"):

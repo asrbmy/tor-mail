@@ -22,6 +22,10 @@ class Settings(BaseSettings):
 
     env: Literal["development", "test", "production"] = "development"
     database_url: str = "sqlite:///./dev.db"
+    # PgBouncer (transaction pooling): see docs/PGBOUNCER.md. `database_url` then points at PgBouncer, and `database_direct_url` at PostgreSQL itself
+    # (used for LISTEN/NOTIFY and for migrations, which do not work through a transaction pooler).
+    db_pgbouncer: bool = False
+    database_direct_url: str | None = None
     db_pool_size: int = Field(default=10, ge=1, le=100)
     db_max_overflow: int = Field(default=10, ge=0, le=100)
     db_pool_timeout_seconds: int = Field(default=10, ge=1, le=120)       # wait for a free connection, then answer 503
@@ -108,6 +112,12 @@ class Settings(BaseSettings):
 
     # Data retention
     trash_purge_days: int = Field(default=30, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_pgbouncer(self) -> "Settings":
+        if self.db_pgbouncer and self.database_url.startswith(("postgresql", "postgres")) and not self.database_direct_url:
+            raise ConfigError("TORMAIL_DB_PGBOUNCER needs TORMAIL_DATABASE_DIRECT_URL (the real PostgreSQL address, used for LISTEN/NOTIFY and migrations)")
+        return self
 
     @model_validator(mode="after")
     def _validate_for_environment(self) -> "Settings":

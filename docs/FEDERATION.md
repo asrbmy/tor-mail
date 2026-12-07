@@ -94,7 +94,7 @@ best-effort `ttl` hint that the receiving server clamps to its own choices, and 
 sender's blob id so the signed message resolves. Limits: 3 attachments per message to another server, the usual per-file size cap, 50 staged
 blobs per sending server, a per-server hourly rate, and staged rows unclaimed after an hour are purged. If the message names an attachment that did not arrive,
 the peer answers `409 missing_blob` and the sender retries the whole job. Mail has no attachments at all (messages are one encrypted text body). **Federated groups are a
-later phase.** The current group encryption has no membership-change rekeying across servers, so a removed remote member could not
+later phase** (design for review: docs/FEDERATED_GROUPS_DESIGN.md; no code). The current group encryption has no membership-change rekeying across servers, so a removed remote member could not
 be reliably cut off. One-to-one federation comes first.
 
 ## 10. Versioning and errors

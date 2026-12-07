@@ -10,7 +10,7 @@ Written so nobody (including the operator) assumes more than exists. Tor-Mail is
 - Semgrep scan never finished; OpenPGP.js advisory re-check not repeated; no load/Tor-throughput tests; scaling numbers beyond one small VM are derived, not measured.
 
 ## Federation (docs/FEDERATION.md)
-- Federated **groups**: not built. Current group encryption cannot re-key across servers, so a removed remote member could not be reliably cut off.
+- Federated **groups**: not built. A design for review is in docs/FEDERATED_GROUPS_DESIGN.md (no code until its open questions are answered and it has been read by someone independent).
 - Delivery state is shown to the sender (queued / retrying / delivered to their server / not accepted / failed). "Delivered" means the other server stored it, never that it was read.
   An opened sent message re-checks its delivery state every 8 s while a remote recipient is pending (reloading locks the key, so it should not be needed). Deleting a message does not delete the other server's copy;
   read receipts, typing and presence are deliberately not federated.
@@ -27,7 +27,7 @@ Written so nobody (including the operator) assumes more than exists. Tor-Mail is
 
 ## Security / scale prompts
 - Independent security audit; reproducible client builds; stronger protection against a malicious server shipping altered JavaScript (E2EE can be defeated that way).
-- Object storage for attachments, PgBouncer, multi-instance load test, Locust/k6 suite, transactional outbox beyond federation, cheaper `list_chats` last-message queries.
+- Object storage for attachments, multi-instance load test, measured PgBouncer/Locust/k6 results, transactional outbox beyond federation.
 - No forward secrecy; operators can see metadata (who writes to whom, sizes, times); Tor hides locations, not that.
 
 ## Labels (built, with limits)
@@ -63,3 +63,9 @@ The Search page looks through mail and chat at once, entirely in the browser: it
 - **Invitations** (`chat_invites`): an admin invites a local user; the admin's browser encrypts the group details to the current members plus the invitee. The invitee sees only who invited them, accepts or declines, and on accept the server adds them and swaps in those details. If anyone joined or left in between, the invitation is void and must be sent again (otherwise the newcomer could not read the details, or a removed person could). Invitations lapse after 7 days; at most 20 open per group and 50 per person. Invited people read old messages? No: they only see messages from after they joined, like any added member.
 - Users can switch on "only let people add me to groups by invitation": direct adding and group creation then refuse them with a message naming them. That reveals to admins that the person has this setting.
 - Not done: invitations for people on other servers (groups are local only), invite links, roles beyond admin/member, a per-member "who can add people" setting (only admins add or invite).
+
+## list_chats queries, PgBouncer, load-test scripts
+
+- `list_chats` now runs a fixed number of queries (was one per chat for the latest message). Tested by counting queries on SQLite; **no timing was measured** and the window-function query has not been run through `EXPLAIN` on a large PostgreSQL table.
+- PgBouncer: config (`deployment/pgbouncer/pgbouncer.ini`), compose overlay and `TORMAIL_DB_PGBOUNCER` mode are written and unit-tested for the settings only. **Never started with real PgBouncer**; the image is deliberately not chosen for you. See `docs/PGBOUNCER.md`.
+- Locust (`loadtest/locustfile.py`) and k6 (`loadtest/k6.js`) are written and syntax-checked only; neither tool is installed here and neither was executed. There are no results from them.
